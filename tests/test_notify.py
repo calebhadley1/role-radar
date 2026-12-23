@@ -182,10 +182,8 @@ def test_rate_limit_is_waited_out(connection, waits):
     [
         httpx.Response(401),
         httpx.Response(404),
-        httpx.Response(500),
-        httpx.ConnectError(f"cannot reach {WEBHOOK}"),
     ],
-    ids=["unauthorized", "deleted-webhook", "server-error", "network"],
+    ids=["unauthorized", "deleted-webhook"],
 )
 def test_broken_webhook_stops_and_everything_is_retried(connection, capsys, failure):
     two_matches(connection)
@@ -204,6 +202,62 @@ def test_persistent_rate_limit_stops_the_run(connection):
     fake = FakeDiscord(*[httpx.Response(429) for _ in range(notify.MAX_ATTEMPTS)])
     assert send(connection, fake) == 1
     assert len(fake.messages) == notify.MAX_ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.Response(502),
+        httpx.ConnectError(f"cannot reach {WEBHOOK}"),
+        httpx.ConnectTimeout(f"cannot reach {WEBHOOK}"),
+    ],
+    ids=["server-error", "network", "connect-timeout"],
+)
+def test_brief_outage_is_retried(connection, waits, failure):
+    store(connection, job("1"))
+    judge(connection, "1")
+    fake = FakeDiscord(failure)
+    assert send(connection, fake) == 0
+    assert len(fake.messages) == 2
+    assert waits == [2]
+
+
+def test_unreachable_discord_stops_the_run(connection, capsys):
+    two_matches(connection)
+    error = httpx.ConnectError(f"cannot reach {WEBHOOK}")
+    fake = FakeDiscord(*[error] * notify.MAX_ATTEMPTS)
+    assert send(connection, fake) == 1
+    assert len(fake.messages) == notify.MAX_ATTEMPTS
+    out = capsys.readouterr().out
+    assert "1 failed, 1 not tried" in out
+    assert "secret-token" not in out
+
+
+@pytest.mark.parametrize(
+    ("make_failure", "attempts"),
+    [
+        (lambda: httpx.Response(403), 1),
+        (lambda: httpx.Response(500), notify.MAX_ATTEMPTS),
+        (lambda: httpx.ReadTimeout("no answer"), 1),
+    ],
+    ids=["forbidden", "server-error", "no-answer"],
+)
+def test_one_failing_message_does_not_block_the_rest(connection, make_failure, attempts):
+    two_matches(connection)
+    fake = FakeDiscord(*[make_failure() for _ in range(attempts)])
+    assert send(connection, fake) == 1
+    assert [row["external_id"] for row in storage.unnotified_matches(connection)] == ["1"]
+
+
+def test_failures_in_a_row_stop_the_run(connection, capsys):
+    count = notify.MAX_CONSECUTIVE_FAILURES + 1
+    store(connection, *[job(str(number)) for number in range(count)])
+    for number in range(count):
+        judge(connection, str(number))
+    fake = FakeDiscord(*[httpx.Response(403) for _ in range(count)])
+    assert send(connection, fake) == notify.MAX_CONSECUTIVE_FAILURES
+    assert len(fake.messages) == notify.MAX_CONSECUTIVE_FAILURES
+    assert "1 not tried" in capsys.readouterr().out
 
 
 def test_rejected_message_does_not_stop_the_rest(connection):
