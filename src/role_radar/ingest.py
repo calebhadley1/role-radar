@@ -9,6 +9,7 @@ import httpx
 from role_radar import storage
 from role_radar.config import load_yaml
 from role_radar.sources import SOURCES
+from role_radar.text import printable
 
 PAUSE_SECONDS = 1.0
 
@@ -54,7 +55,7 @@ def run(
         if result.errors and not result.jobs:
             print(
                 f"{source}/{board}: FAILED: none of {len(result.errors)} postings could be "
-                f"parsed, first error: {result.errors[0]}"
+                f"parsed, first error: {printable(result.errors[0])}"
             )
             failures += 1
             continue
@@ -69,7 +70,7 @@ def run(
             f"{counts.unchanged} unchanged, {counts.closed} closed, {len(result.errors)} skipped"
         )
         for message in result.errors:
-            print(f"  skipped {message}")
+            print(f"  skipped {printable(message)}")
         if result.errors:
             failures += 1
     return failures

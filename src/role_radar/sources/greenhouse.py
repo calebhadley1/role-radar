@@ -34,7 +34,12 @@ IMPLIED_END = {
     "td": ({"td", "th"}, {"tr", "table"}),
     "th": ({"td", "th"}, {"tr", "table"}),
 }
-ENDS_PARAGRAPH = {"p", "div", "ul", "ol", "li", "table", "h1", "h2", "h3", "h4", "h5", "h6", "hr"}
+# Start tags that end an open paragraph, as browsers do.
+ENDS_PARAGRAPH = set(
+    "address article aside blockquote dd details dialog div dl dt fieldset figcaption figure "
+    "footer form h1 h2 h3 h4 h5 h6 header hgroup hr li main menu nav ol p pre search section "
+    "summary table ul".split()
+)
 
 
 class _TextExtractor(HTMLParser):

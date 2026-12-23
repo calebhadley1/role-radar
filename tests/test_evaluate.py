@@ -353,10 +353,14 @@ def test_unrestricted_location_and_empty_lists_are_not_sent(connection):
     assert sent == {"titles": ["data engineer"], "location": {"cities": ["Boston"]}}
 
 
-@pytest.mark.parametrize("status", [400, 413])
-def test_rejected_postings_do_not_stop_the_run(connection, status):
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [(400, "prompt is too long: 9 tokens > 8 maximum"), (413, "nope")],
+    ids=["too-long", "too-large"],
+)
+def test_rejected_postings_do_not_stop_the_run(connection, status, message):
     store(connection, *[job(str(n)) for n in range(8)])
-    fake = FakeClaude(*[error(status) for _ in range(7)])
+    fake = FakeClaude(*[error(status, message) for _ in range(7)])
     assert evaluate.run(connection, CRITERIA, fake.client) == 7
     assert len(fake.requests) == 8
 
@@ -364,13 +368,14 @@ def test_rejected_postings_do_not_stop_the_run(connection, status):
 @pytest.mark.parametrize(
     ("status", "message"),
     [
+        (400, "output_config.effort: Extra inputs are not permitted"),
         (402, "nope"),
         (400, "Your credit balance is too low to access the Anthropic API."),
         (400, "You have reached your specified API usage limits."),
         (429, "nope"),
         (529, "nope"),
     ],
-    ids=["billing", "credit-balance", "spend-limit", "rate-limit", "overloaded"],
+    ids=["bad-request", "billing", "credit-balance", "spend-limit", "rate-limit", "overloaded"],
 )
 def test_account_and_server_errors_stop_the_run(connection, status, message):
     store(connection, *[job(str(n)) for n in range(8)])
@@ -395,3 +400,25 @@ def test_limited_run_judges_the_newest_job(connection):
             )
     evaluate.run(connection, CRITERIA, FakeClaude().client, limit=1)
     assert [row[0] for row in verdicts(connection)] == ["2"]
+
+
+def test_leading_dot_is_part_of_a_title_word():
+    assert not evaluate.title_matches("Developer, Net Revenue", [".NET developer"])
+    assert evaluate.title_matches(".NET Developer", [".NET developer"])
+    assert evaluate.title_matches("ASP.NET Developer", [".NET developer"])
+    assert evaluate.title_matches("Sr.Engineer", ["engineer"])
+
+
+def test_hidden_paragraph_ends_at_a_following_block():
+    for tag in ("blockquote", "section", "article", "header", "footer", "pre", "form", "dl"):
+        content = f"<p hidden>x<{tag}>Requires Python</{tag}>"
+        assert greenhouse.html_to_text(content) == "Requires Python", tag
+
+
+def test_runs_without_a_console(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "criteria.yaml").write_text("titles: [data engineer]\n", encoding="utf-8")
+    client = FakeClaude().client
+    monkeypatch.setattr(cli.anthropic, "Anthropic", lambda: client)
+    monkeypatch.setattr(cli.sys, "stdout", None)
+    assert cli.main(["evaluate", "--criteria", "criteria.yaml", "--db", "x.db"]) == 0

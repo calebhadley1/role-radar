@@ -86,7 +86,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     # A posting can hold characters the console cannot show; that must not end an unattended run.
-    sys.stdout.reconfigure(errors="replace")
+    # There is no stdout without a console, as under pythonw.
+    if sys.stdout is not None:
+        sys.stdout.reconfigure(errors="replace")
     return args.handler(args)
 
 

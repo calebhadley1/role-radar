@@ -11,6 +11,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 
 from role_radar import storage
 from role_radar.config import load_yaml
+from role_radar.text import printable
 
 MODEL = "claude-haiku-5-5"
 EFFORT = "medium"
@@ -90,18 +91,14 @@ def load_criteria(path: Path) -> Criteria:
 
 
 def _words(text: str) -> set[str]:
-    return set(re.findall(r"\w+[+#]*", text.casefold()))
+    # A leading dot is part of a word, as in ".NET" and "ASP.NET", but not in "Sr.Engineer".
+    return set(re.findall(r"(?:(?<!\w)\.|\.(?=net\b))?\w+[+#]*", text.casefold()))
 
 
 def title_matches(title: str, wanted: list[str]) -> bool:
     """True if the title has every word of at least one wanted title, in any order."""
     words = _words(title)
     return any(_words(entry) <= words for entry in wanted)
-
-
-def _printable(text: str) -> str:
-    """Flatten text from outside so it cannot add lines or control the terminal."""
-    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
 
 
 def _stated(values: dict) -> dict:
@@ -111,12 +108,13 @@ def _stated(values: dict) -> dict:
 
 
 def _rejects_posting(error: anthropic.AnthropicError) -> bool:
-    """True if the API refused this one request, rather than being unable to serve any."""
-    if not isinstance(error, anthropic.APIStatusError) or error.status_code not in (400, 413):
+    """True if the API refused this posting for its size, rather than failing any request."""
+    if not isinstance(error, anthropic.APIStatusError):
         return False
-    # An empty credit balance or a reached spend limit is also a 400.
-    message = str(error).lower()
-    return not any(text in message for text in ("credit balance", "usage limits"))
+    # Other 400s, such as a rejected parameter or an empty credit balance, hit every job.
+    return error.status_code == 413 or (
+        error.status_code == 400 and "prompt is too long" in str(error).lower()
+    )
 
 
 def _judge(client: anthropic.Anthropic, system: str, job: sqlite3.Row) -> Verdict:
@@ -158,7 +156,7 @@ def run(
 
     evaluated = matches = failures = in_a_row = 0
     for job in selected:
-        name = f"{job['source']}/{job['board']} job {_printable(job['external_id'])}"
+        name = f"{job['source']}/{job['board']} job {printable(job['external_id'])}"
         try:
             verdict = _judge(client, system, job)
         except TypeError as error:
@@ -176,12 +174,12 @@ def run(
             return failures + 1
         except ValueError as error:
             # Claude answered, but not usably for this job, so the API itself is working.
-            print(f"{name}: FAILED: {_printable(str(error))}")
+            print(f"{name}: FAILED: {printable(str(error))}")
             failures += 1
             in_a_row = 0
             continue
         except anthropic.AnthropicError as error:
-            print(f"{name}: FAILED: {_printable(str(error))}")
+            print(f"{name}: FAILED: {printable(str(error))}")
             failures += 1
             in_a_row = 0 if _rejects_posting(error) else in_a_row + 1
             if in_a_row == MAX_CONSECUTIVE_FAILURES:
@@ -196,9 +194,9 @@ def run(
         if verdict.match:
             matches += 1
             print(
-                f"MATCH {verdict.score}: {_printable(job['title'])} "
-                f"({_printable(job['company'])}) {_printable(job['url'])}\n"
-                f"  {_printable(verdict.reason)}"
+                f"MATCH {verdict.score}: {printable(job['title'])} "
+                f"({printable(job['company'])}) {printable(job['url'])}\n"
+                f"  {printable(verdict.reason)}"
             )
     print(f"{evaluated} evaluated, {matches} matched, {failures} failed")
     return failures
