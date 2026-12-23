@@ -1,22 +1,32 @@
 """Command line entry point."""
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
+import anthropic
 import httpx
+from dotenv import dotenv_values
 
-from role_radar import ingest, storage
+from role_radar import evaluate, ingest, storage
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="role-radar")
-    commands = parser.add_subparsers(dest="command", required=True)
-    ingest_parser = commands.add_parser("ingest", help="fetch jobs and store them")
-    ingest_parser.add_argument("--companies", type=Path, default=Path("private/companies.yaml"))
-    ingest_parser.add_argument("--db", type=Path, default=Path("data/role_radar.db"))
-    args = parser.parse_args(argv)
+def _positive(text: str) -> int:
+    number = int(text)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
 
+
+def _load_env_file() -> None:
+    """Add settings from .env. Variables already set win, and blank entries are ignored."""
+    for name, value in dotenv_values(".env").items():
+        if value:
+            os.environ.setdefault(name, value)
+
+
+def _ingest(args: argparse.Namespace) -> int:
     try:
         companies = ingest.load_companies(args.companies)
     except FileNotFoundError:
@@ -36,6 +46,50 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         connection.close()
     return 1 if failures else 0
+
+
+def _evaluate(args: argparse.Namespace) -> int:
+    try:
+        criteria = evaluate.load_criteria(args.criteria)
+    except FileNotFoundError:
+        print(f"{args.criteria} not found. Copy criteria.example.yaml there and edit it.")
+        return 2
+    except ValueError as error:
+        print(error)
+        return 2
+
+    _load_env_file()
+    connection = storage.connect(args.db)
+    try:
+        with anthropic.Anthropic() as client:
+            failures = evaluate.run(connection, criteria, client, args.limit)
+    finally:
+        connection.close()
+    return 1 if failures else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="role-radar")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    ingest_parser = commands.add_parser("ingest", help="fetch jobs and store them")
+    ingest_parser.add_argument("--companies", type=Path, default=Path("private/companies.yaml"))
+    ingest_parser.set_defaults(handler=_ingest)
+
+    evaluate_parser = commands.add_parser("evaluate", help="judge stored jobs with Claude")
+    evaluate_parser.add_argument("--criteria", type=Path, default=Path("private/criteria.yaml"))
+    evaluate_parser.add_argument("--limit", type=_positive, help="judge at most this many jobs")
+    evaluate_parser.set_defaults(handler=_evaluate)
+
+    for command in (ingest_parser, evaluate_parser):
+        command.add_argument("--db", type=Path, default=Path("data/role_radar.db"))
+    args = parser.parse_args(argv)
+
+    # A posting can hold characters the console cannot show; that must not end an unattended run.
+    # There is no stdout without a console, as under pythonw.
+    if sys.stdout is not None:
+        sys.stdout.reconfigure(errors="replace")
+    return args.handler(args)
 
 
 if __name__ == "__main__":

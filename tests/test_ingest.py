@@ -298,3 +298,12 @@ def test_malformed_yaml_is_reported_without_a_traceback(tmp_path, capsys):
     path.write_text("greenhouse:\n  - one\n - two\n", encoding="utf-8")
     assert cli.main(["ingest", "--companies", str(path), "--db", str(tmp_path / "x.db")]) == 2
     assert "invalid YAML" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("others", [[], [posting(1)]], ids=["all-skipped", "some-skipped"])
+def test_skipped_posting_cannot_add_lines_or_escape_codes(connection, capsys, others):
+    bad = posting(2, id="2\nFORGED\x1b[2J", title="")
+    ingest.run(connection, [("greenhouse", "example")], client_returning([*others, bad]))
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    assert "\nFORGED" not in out

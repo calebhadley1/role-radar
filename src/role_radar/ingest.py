@@ -5,36 +5,18 @@ import time
 from pathlib import Path
 
 import httpx
-import yaml
 
 from role_radar import storage
+from role_radar.config import load_yaml
 from role_radar.sources import SOURCES
+from role_radar.text import printable
 
 PAUSE_SECONDS = 1.0
 
 
-class _UniqueKeyLoader(yaml.SafeLoader):
-    """SafeLoader that rejects a repeated key instead of keeping only the last one."""
-
-    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
-        seen = set()
-        for key, _ in node.value:
-            if not isinstance(key, yaml.ScalarNode):
-                continue
-            if key.value in seen:
-                raise yaml.constructor.ConstructorError(
-                    None, None, f"duplicate key {key.value!r}", key.start_mark
-                )
-            seen.add(key.value)
-        return super().construct_mapping(node, deep)
-
-
 def load_companies(path: Path) -> list[tuple[str, str]]:
     """Read `{source: [board, ...]}` from YAML into (source, board) pairs."""
-    try:
-        config = yaml.load(path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader) or {}
-    except yaml.YAMLError as error:
-        raise ValueError(f"{path}: invalid YAML: {error}") from error
+    config = load_yaml(path) or {}
     if not isinstance(config, dict):
         raise ValueError(f"{path}: expected a mapping of source name to a list of boards")
     pairs: list[tuple[str, str]] = []
@@ -73,7 +55,7 @@ def run(
         if result.errors and not result.jobs:
             print(
                 f"{source}/{board}: FAILED: none of {len(result.errors)} postings could be "
-                f"parsed, first error: {result.errors[0]}"
+                f"parsed, first error: {printable(result.errors[0])}"
             )
             failures += 1
             continue
@@ -88,7 +70,7 @@ def run(
             f"{counts.unchanged} unchanged, {counts.closed} closed, {len(result.errors)} skipped"
         )
         for message in result.errors:
-            print(f"  skipped {message}")
+            print(f"  skipped {printable(message)}")
         if result.errors:
             failures += 1
     return failures
