@@ -1,4 +1,6 @@
 # Placeholder values. Copy to private/criteria.yaml and set your own.
+# Only jobs whose title has every word of one of these (any order) are sent to Claude.
+# "data engineer" matches "Senior Engineer, Data" but not "Analytics Engineer".
 titles:
   - "<job title to search for>"
 must_have:

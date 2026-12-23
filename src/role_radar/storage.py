@@ -2,7 +2,8 @@
 
 `jobs` holds the current state of each posting. `postings` keeps every distinct version of
 the raw payload (ignoring timestamp-only updates), so new evaluation logic can be re-run over
-old data. Its `fetched_at` is when that version was last seen.
+old data. Its `fetched_at` is when that version was last seen. `evaluations` holds the latest
+verdict on each job, with the posting version it was made from.
 """
 
 import json
@@ -40,6 +41,18 @@ CREATE TABLE IF NOT EXISTS postings (
     raw_json TEXT NOT NULL,
     raw_hash TEXT NOT NULL,
     PRIMARY KEY (source, board, external_id, raw_hash)
+);
+CREATE TABLE IF NOT EXISTS evaluations (
+    source TEXT NOT NULL,
+    board TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    model TEXT NOT NULL,
+    matched INTEGER NOT NULL,
+    score INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    evaluated_at TEXT NOT NULL,
+    PRIMARY KEY (source, board, external_id)
 );
 """
 
@@ -137,3 +150,46 @@ def save(
                 )
                 counts.closed += 1
     return counts
+
+
+def unevaluated_jobs(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Open jobs with no verdict for their current content, newest first."""
+    cursor = connection.cursor()
+    cursor.row_factory = sqlite3.Row
+    return cursor.execute(
+        """
+        SELECT jobs.* FROM jobs
+        LEFT JOIN evaluations AS e
+            ON e.source = jobs.source AND e.board = jobs.board
+            AND e.external_id = jobs.external_id
+            AND e.content_hash = jobs.content_hash
+        WHERE jobs.closed_at IS NULL AND e.external_id IS NULL
+        ORDER BY jobs.first_seen_at DESC, jobs.source, jobs.board, jobs.external_id
+        """
+    ).fetchall()
+
+
+def save_evaluation(
+    connection: sqlite3.Connection,
+    job: sqlite3.Row,
+    model: str,
+    matched: bool,
+    score: int,
+    reason: str,
+) -> None:
+    """Replace the verdict on one job."""
+    with connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO evaluations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                job["source"],
+                job["board"],
+                job["external_id"],
+                job["content_hash"],
+                model,
+                matched,
+                score,
+                reason,
+                datetime.now(UTC).isoformat(),
+            ),
+        )

@@ -2,7 +2,7 @@
 
 A job-search pipeline that ingests new postings daily, evaluates them with Claude against criteria you choose, and notifies you about the matches.
 
-**Status:** ingestion from Greenhouse works. Evaluation and notifications are not built yet.
+**Status:** ingestion from Greenhouse and evaluation with Claude work. Notifications are not built yet.
 
 ## Goal
 
@@ -29,6 +29,21 @@ Edit `private\companies.yaml` to list the companies you want to follow, then fet
 
 Jobs are stored in `data/role_radar.db`. Each run reports new, changed, unchanged and closed jobs per company. A company that fails to load or store is reported and skipped. Postings that cannot be parsed are listed and skipped. Either case makes the command exit with status 1.
 
+To have Claude judge the stored jobs, set your criteria and credentials:
+
+```powershell
+Copy-Item criteria.example.yaml private\criteria.yaml
+Copy-Item .env.example .env
+```
+
+Edit `private\criteria.yaml`. Then either sign in with `ant auth login` ([Anthropic CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)) or put an `ANTHROPIC_API_KEY` in `.env`. Try a few jobs first:
+
+```powershell
+.\.venv\Scripts\role-radar.exe evaluate --limit 20
+```
+
+Without `--limit`, every open job that passes the title filter and has no verdict is sent to Claude Haiku 5.5, which is billed per use. A job is judged again only if its posting changes; editing your criteria does not rejudge jobs that already have a verdict. Matches are printed and all verdicts are saved in the database.
+
 Run the tests with:
 
 ```powershell
@@ -40,8 +55,8 @@ Run the tests with:
 | File | Purpose | Used today |
 |---|---|---|
 | `private/companies.yaml` | Companies to follow (template: `companies.example.yaml`) | Yes |
-| `private/criteria.yaml` | Your search criteria (template: `criteria.example.yaml`) | Not yet |
-| `.env` | API keys and notification settings (template: `.env.example`) | Not yet |
+| `private/criteria.yaml` | Your search criteria (template: `criteria.example.yaml`) | Yes |
+| `.env` | API key and notification settings (template: `.env.example`) | API key only |
 
 ## Design notes
 
@@ -50,7 +65,7 @@ Run the tests with:
 ## Roadmap
 
 - [x] Ingest from Greenhouse, with storage and change detection
-- [ ] Evaluate jobs with Claude (Pydantic AI is the leading candidate)
+- [x] Evaluate jobs with Claude
 - [ ] Notify of matches
 - [ ] Run daily on a schedule
 
