@@ -9,7 +9,7 @@ Judge designs against this. Anything built for more than this needs a reason.
 - One user, running it for their own job search
 - Runs about once a day, unattended
 - SQLite on one machine
-- Tens of companies, thousands of jobs
+- Hundreds of companies, tens of thousands of jobs
 
 ## Commands
 
