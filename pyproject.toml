@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["httpx2>=2.18", "pytest>=8", "ruff>=0.6"]
+dev = ["httpx2>=2.18", "pyright>=1.1.414", "pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
 role-radar = "role_radar.cli:main"
@@ -32,4 +32,29 @@ testpaths = ["tests"]
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+select = ["E", "F", "I", "UP", "B", "T20", "TID251"]
+
+# Keeps each outside dependency behind the modules that own it.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"anthropic".msg = "Only judges/ and app.py use the Claude SDK."
+"httpx".msg = "Only sources/, channels/ and app.py make HTTP requests."
+"sqlite3".msg = "Only storage.py talks to the database."
+
+# An exempt file may import any of the three, so review still has to check it uses the right one.
+[tool.ruff.lint.per-file-ignores]
+"src/role_radar/app.py" = ["TID251"]
+"src/role_radar/channels/*" = ["TID251"]
+"src/role_radar/cli.py" = ["T201"]
+"src/role_radar/judges/*" = ["TID251"]
+"src/role_radar/sources/*" = ["TID251"]
+"src/role_radar/storage.py" = ["TID251"]
+"tests/*" = ["TID251"]
+
+[tool.pyright]
+include = ["src"]
+# The oldest version supported.
+pythonVersion = "3.12"
+# Used when it exists, so the environment need not be activated.
+venvPath = "."
+venv = ".venv"
+reportDeprecated = "error"

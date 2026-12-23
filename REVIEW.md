@@ -16,13 +16,16 @@ Report a finding only with a file and line, a concrete failure or cost, and the 
 
 ## Architecture
 
+- Check the change against the Design section of `CLAUDE.md`. Breaking one of its rules is an important finding, not a nit. The cost to report is what the next change of that kind would have to work around.
+- Check whether the change copies an existing pattern that breaks those rules, not only whether it matches the code around it.
 - Is this the simplest design that serves the intended use?
-- Flag layers, options and abstractions with only one use and no planned second one.
+- Flag layers, options and abstractions with only one use and no planned second one. The stage classes and the `sources/`, `judges/`, `channels/` and `models/` folders are deliberate.
 - Flag compatibility or migration code where a one-off step would do.
 
 ## Code
 
 - Each module, class and function has one clear job. Keep fetching, parsing, storage and command line handling apart.
+- Flag custom code that a well-known library or the standard library already covers.
 - Flag handling for conditions that cannot happen. Validate at the edges: config files and API responses.
 
 ## Tests

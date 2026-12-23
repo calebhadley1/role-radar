@@ -6,6 +6,7 @@ Reading jobs needs no authentication. One request returns all of a company's ope
 import html
 import re
 import time
+from collections.abc import Set
 from datetime import datetime
 from html.parser import HTMLParser
 from typing import Any
@@ -52,7 +53,7 @@ class _TextExtractor(HTMLParser):
         # Open elements, outermost first, each with whether it hides its content.
         self.open: list[tuple[str, bool]] = []
 
-    def _close(self, tags: set[str], stop: set[str] = frozenset()) -> None:
+    def _close(self, tags: Set[str], stop: Set[str] = frozenset()) -> None:
         """Close the innermost open element in `tags`, along with everything inside it."""
         for index in range(len(self.open) - 1, -1, -1):
             tag = self.open[index][0]
