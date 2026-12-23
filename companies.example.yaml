@@ -1,0 +1,4 @@
+# Copy to private/companies.yaml and list the companies you want to follow.
+# The board name is the last part of the careers link: boards.greenhouse.io/<name>
+greenhouse:
+  - your-company-board-name
