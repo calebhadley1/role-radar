@@ -42,7 +42,7 @@ Edit `private\criteria.yaml`. Then either sign in with `ant auth login` ([Anthro
 .\.venv\Scripts\role-radar.exe evaluate --limit 20
 ```
 
-Without `--limit`, every open job that passes the title filter and has no verdict is sent to Claude Haiku 5.5, which is billed per use. A job is judged again only if its posting changes; editing your criteria does not rejudge jobs that already have a verdict. Matches are printed and all verdicts are saved in the database. Posting text is written by others and can try to raise its own score, so read a match before relying on it.
+Without `--limit`, every open job that passes the title filter, is not older than `max_posting_age_days` (if set) and has no verdict is sent to Claude Haiku 5.5, which is billed per use. A job is judged again only if its posting changes; editing your criteria does not rejudge jobs that already have a verdict. Matches are printed and all verdicts are saved in the database. Posting text is written by others and can try to raise its own score, so read a match before relying on it.
 
 To get matches on Discord, [create a webhook](https://support.discord.com/hc/en-us/articles/228383668) for a channel, put its URL in `.env` as `DISCORD_WEBHOOK_URL`, and run:
 

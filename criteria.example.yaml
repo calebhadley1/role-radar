@@ -14,3 +14,5 @@ location:
   remote: true
   cities: []
 minimum_salary: null
+# Skip jobs posted more than this many days ago, before they are sent to Claude.
+max_posting_age_days: null
