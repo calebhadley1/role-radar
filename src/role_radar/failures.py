@@ -1,13 +1,16 @@
 """How the stages fail: what an adapter can report, and when a stage gives up.
 
 An adapter turns its vendor's errors into one of the three exceptions here, so the stages need
-not know which vendor they use. Their text is printed, so it must not hold secrets.
+not know which vendor they use. Their text is logged, so it must not hold secrets.
 """
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 from role_radar.text import printable
+
+logger = logging.getLogger(__name__)
 
 # Stops an outage or an empty credit balance from failing every job one by one.
 MAX_CONSECUTIVE_FAILURES = 5
@@ -56,8 +59,8 @@ class FailureGuard:
 
     def _report(self, label: str, error: Exception) -> None:
         self.failures += 1
-        print(f"{label}: FAILED: {printable(str(error))}")
+        logger.error(f"{label}: FAILED: {printable(str(error))}")
 
     def _stop(self, reason: str) -> None:
         self.stopped = True
-        print(f"STOPPED: {reason}")
+        logger.error(f"STOPPED: {reason}")
