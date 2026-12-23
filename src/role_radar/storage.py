@@ -2,7 +2,7 @@
 
 `jobs` holds the current state of each posting. `postings` keeps every distinct version of
 the raw payload (ignoring timestamp-only updates), so new evaluation logic can be re-run over
-old data.
+old data. Its `fetched_at` is when that version was last seen.
 """
 
 import json
@@ -64,14 +64,13 @@ def save(
     source: str,
     board: str,
     result: FetchResult,
-    now: datetime | None = None,
 ) -> Counts:
     """Store one board's fetch in a single transaction.
 
     Open jobs that the board no longer lists are marked closed, unless some listed IDs could
     not be read.
     """
-    timestamp = (now or datetime.now(UTC)).isoformat()
+    timestamp = datetime.now(UTC).isoformat()
     counts = Counts()
     with connection:
         known = {
@@ -92,6 +91,7 @@ def save(
                 counts.changed += 1
             else:
                 counts.unchanged += 1
+            known[job.external_id] = (content_hash, None)
             connection.execute(
                 """
                 INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
@@ -123,7 +123,9 @@ def save(
                 ),
             )
             connection.execute(
-                "INSERT OR IGNORE INTO postings VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO postings VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (source, board, external_id, raw_hash) "
+                "DO UPDATE SET fetched_at = excluded.fetched_at",
                 (*key, content_hash, timestamp, json.dumps(job.raw), hash_raw(job.raw)),
             )
         for external_id, (_, closed_at) in known.items():

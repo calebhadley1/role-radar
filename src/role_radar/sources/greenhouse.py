@@ -53,7 +53,7 @@ def html_to_text(content: str) -> str:
 
 
 def parse_job(board: str, raw: dict[str, Any]) -> Job:
-    return Job(
+    job = Job(
         source="greenhouse",
         board=board,
         external_id=str(raw["id"]),
@@ -65,6 +65,11 @@ def parse_job(board: str, raw: dict[str, Any]) -> Job:
         posted_at=raw.get("first_published"),
         raw=raw,
     )
+    if not job.title or not job.description:
+        raise ValueError("empty title or description")
+    # Raises on text SQLite cannot store, such as a lone surrogate.
+    job.model_dump_json(exclude={"raw"}).encode()
+    return job
 
 
 def _get(client: httpx.Client, url: str) -> httpx.Response:
@@ -92,6 +97,8 @@ def fetch(board: str, client: httpx.Client) -> FetchResult:
     listed_ids: set[str] = set()
     errors: list[str] = []
     ids_complete = True
+    if not isinstance(payload["jobs"], list):
+        raise ValueError("unexpected response: 'jobs' is not a list")
     for position, raw in enumerate(payload["jobs"]):
         if not isinstance(raw, dict) or raw.get("id") is None:
             errors.append(f"entry {position}: no job ID")

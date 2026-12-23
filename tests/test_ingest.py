@@ -1,6 +1,7 @@
 """Tests run offline against a fake Greenhouse API."""
 
 import json
+import sqlite3
 
 import httpx
 import pytest
@@ -84,16 +85,89 @@ def test_failed_board_leaves_stored_jobs_open(connection):
     assert closed is None
 
 
-def test_storage_error_does_not_stop_later_boards(connection):
-    def handler(request):
-        title = "\ud800" if "/one/" in request.url.path else "Data Engineer"
-        body = json.dumps({"jobs": [posting(1, title)]})
-        return httpx.Response(200, content=body.encode())
+def test_storage_error_does_not_stop_later_boards(connection, monkeypatch):
+    save = storage.save
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    def failing_save(connection, source, board, result):
+        if board == "one":
+            raise sqlite3.OperationalError("database is locked")
+        return save(connection, source, board, result)
+
+    monkeypatch.setattr(storage, "save", failing_save)
     boards = [("greenhouse", "one"), ("greenhouse", "two")]
-    assert ingest.run(connection, boards, client, pause=0) == 1
+    assert ingest.run(connection, boards, client_returning([posting(1)]), pause=0) == 1
     assert connection.execute("SELECT board FROM jobs").fetchall() == [("two",)]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"title": "\ud800"}, {"title": "  "}, {"content": ""}],
+    ids=["surrogate", "blank-title", "empty-content"],
+)
+def test_bad_posting_is_skipped_and_the_rest_are_stored(connection, bad):
+    ingest_once(connection, [posting(1)])
+    body = json.dumps({"jobs": [{**posting(1), **bad}, posting(2)]})
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body.encode()))
+    client = httpx.Client(transport=transport)
+    assert ingest.run(connection, [("greenhouse", "example")], client) == 1
+    rows = connection.execute(
+        "SELECT external_id, title, description, closed_at FROM jobs ORDER BY external_id"
+    ).fetchall()
+    text = "Build & run pipelines.\nPython"
+    assert rows == [("1", "Data Engineer", text, None), ("2", "Data Engineer", text, None)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["<html>", "{}", "[]", '{"jobs": {}}', '{"jobs": ""}', '{"jobs": null}'],
+)
+def test_malformed_response_fails_the_board_and_closes_nothing(connection, body):
+    ingest_once(connection, [posting(1)])
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body.encode()))
+    client = httpx.Client(transport=transport)
+    assert ingest.run(connection, [("greenhouse", "example")], client) == 1
+    assert connection.execute("SELECT closed_at FROM jobs").fetchone()[0] is None
+
+
+def test_duplicate_job_id_is_counted_once_as_new(connection):
+    assert ingest_once(connection, [posting(7), posting(7)]) == storage.Counts(new=1, unchanged=1)
+
+
+def test_reverted_posting_is_the_latest_raw_version(connection):
+    for metadata in ["a", "b", "a"]:
+        ingest_once(connection, [posting(1, metadata=metadata)])
+    latest = connection.execute("SELECT raw_json FROM postings ORDER BY fetched_at DESC").fetchone()
+    assert json.loads(latest[0])["metadata"] == "a"
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("- one\n", "expected a mapping"),
+        ("greenhouse: one\n", "must be a list"),
+        ("greenhouse:\n  - one\ngreenhouse:\n  - two\n", "duplicate key"),
+    ],
+)
+def test_load_companies_rejects_bad_files(tmp_path, text, message):
+    path = tmp_path / "companies.yaml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        ingest.load_companies(path)
+
+
+def test_missing_companies_file_exits_with_2(tmp_path, capsys):
+    path = tmp_path / "missing.yaml"
+    assert cli.main(["ingest", "--companies", str(path), "--db", str(tmp_path / "x.db")]) == 2
+    assert "not found" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("status", "code"), [(200, 0), (404, 1)])
+def test_exit_status_reports_board_failures(tmp_path, monkeypatch, status, code):
+    path = tmp_path / "companies.yaml"
+    path.write_text("greenhouse:\n  - one\n", encoding="utf-8")
+    client = client_returning([], status)
+    monkeypatch.setattr(cli.httpx, "Client", lambda **kwargs: client)
+    assert cli.main(["ingest", "--companies", str(path), "--db", str(tmp_path / "x.db")]) == code
 
 
 def test_parser_assertion_skips_only_that_posting(monkeypatch):
