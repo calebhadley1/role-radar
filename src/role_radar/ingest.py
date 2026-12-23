@@ -1,0 +1,58 @@
+"""Fetch every configured board and store the results."""
+
+import sqlite3
+import time
+from pathlib import Path
+
+import httpx
+import yaml
+
+from role_radar import storage
+from role_radar.sources import SOURCES
+
+PAUSE_SECONDS = 1.0
+
+
+def load_companies(path: Path) -> list[tuple[str, str]]:
+    """Read `{source: [board, ...]}` from YAML into (source, board) pairs."""
+    config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(config, dict):
+        raise ValueError(f"{path}: expected a mapping of source name to a list of boards")
+    pairs: list[tuple[str, str]] = []
+    for source, boards in config.items():
+        if source not in SOURCES:
+            raise ValueError(f"{path}: unknown source {source!r}")
+        if not isinstance(boards, list):
+            raise ValueError(f"{path}: {source} must be a list of board names")
+        pairs.extend((source, str(board)) for board in boards)
+    return pairs
+
+
+def run(
+    connection: sqlite3.Connection,
+    companies: list[tuple[str, str]],
+    client: httpx.Client,
+    pause: float = PAUSE_SECONDS,
+) -> int:
+    """Ingest each board, printing a summary. Returns the number of boards that failed.
+
+    A failed board is skipped, leaving its stored jobs as they were.
+    """
+    failures = 0
+    for index, (source, board) in enumerate(companies):
+        if index:
+            time.sleep(pause)
+        try:
+            result = SOURCES[source](board, client)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+            print(f"{source}/{board}: FAILED: {error}")
+            failures += 1
+            continue
+        counts = storage.save(connection, source, board, result)
+        print(
+            f"{source}/{board}: {counts.new} new, {counts.changed} changed, "
+            f"{counts.unchanged} unchanged, {counts.closed} closed, {len(result.errors)} skipped"
+        )
+        for message in result.errors:
+            print(f"  skipped {message}")
+    return failures

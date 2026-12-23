@@ -2,7 +2,7 @@
 
 A job-search pipeline that ingests new postings daily, evaluates them with Claude against criteria you choose, and notifies you about the matches.
 
-**Status:** early planning. No application code yet.
+**Status:** ingestion from Greenhouse works. Evaluation and notifications are not built yet.
 
 ## Goal
 
@@ -10,18 +10,49 @@ A job-search pipeline that ingests new postings daily, evaluates them with Claud
 2. **Evaluate and filter** them with Claude. Titles, skills, location, salary and exclusions are all configurable.
 3. **Notify** you of matches by email, SMS or Discord.
 
+## Quick start
+
+Requires Python 3.12 or newer. Commands are for PowerShell.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+New-Item -ItemType Directory -Force private
+Copy-Item companies.example.yaml private\companies.yaml
+```
+
+Edit `private\companies.yaml` to list the companies you want to follow, then fetch their jobs:
+
+```powershell
+.\.venv\Scripts\role-radar.exe ingest
+```
+
+Jobs are stored in `data/role_radar.db`. Each run reports new, changed, unchanged and closed jobs per company. A company that fails to load is reported and skipped, and the command exits with status 1.
+
+Run the tests with:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+```
+
 ## Configuration
 
-Copy `criteria.example.yaml` to `private/criteria.yaml` and set your own search criteria. Copy `.env.example` to `.env` and add your API keys and notification settings.
+| File | Purpose | Used today |
+|---|---|---|
+| `private/companies.yaml` | Companies to follow (template: `companies.example.yaml`) | Yes |
+| `private/criteria.yaml` | Your search criteria (template: `criteria.example.yaml`) | Not yet |
+| `.env` | API keys and notification settings (template: `.env.example`) | Not yet |
 
-## Open decisions
+## Design notes
 
-- [ ] Stack: plain Python, Pydantic AI, LangChain or n8n
-- [ ] Job sources and their terms of use
-- [ ] Criteria format and scoring
-- [ ] Notification channel
-- [ ] Storage and deduplication
-- [ ] Scheduling and hosting
+- [Job source options](docs/job-sources.md): why ingestion starts with Greenhouse, and what to add later.
+
+## Roadmap
+
+- [x] Ingest from Greenhouse, with storage and change detection
+- [ ] Evaluate jobs with Claude (Pydantic AI is the leading candidate)
+- [ ] Notify of matches
+- [ ] Run daily on a schedule
 
 ## Private data
 
@@ -30,6 +61,6 @@ This repository is public, so personal information stays out of git:
 | What | Where |
 |---|---|
 | API keys, webhooks, contact details | `.env` |
-| Your search criteria | `private/criteria.yaml` |
+| Your companies and search criteria | `private/` |
 | Resume and other personal files | `private/` |
 | Ingested jobs and results | `data/` |
