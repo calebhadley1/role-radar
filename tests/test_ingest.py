@@ -1,13 +1,13 @@
 """Tests run offline against a fake Greenhouse API."""
 
 import json
-import sqlite3
 
 import httpx
 import pytest
 
-from role_radar import cli, ingest, storage
+from role_radar import cli, ingest
 from role_radar.sources import SOURCES, greenhouse
+from role_radar.storage import Counts, StorageError
 
 
 def posting(job_id: int, title: str = "Data Engineer", **extra) -> dict:
@@ -31,16 +31,9 @@ def client_returning(jobs: list[dict], status: int = 200) -> httpx.Client:
     return httpx.Client(transport=transport)
 
 
-@pytest.fixture
-def connection(tmp_path):
-    connection = storage.connect(tmp_path / "test.db")
-    yield connection
-    connection.close()
-
-
-def ingest_once(connection, jobs):
+def ingest_once(db, jobs):
     result = greenhouse.fetch("example", client_returning(jobs))
-    return storage.save(connection, "greenhouse", "example", result)
+    return db.save_board("greenhouse", "example", result)
 
 
 def test_description_is_converted_to_plain_text():
@@ -60,60 +53,63 @@ def test_description_is_converted_to_plain_text():
     ],
     ids=["offset", "utc", "no-time-zone", "not-a-date", "empty", "null"],
 )
-def test_only_a_usable_posting_date_is_stored(connection, published, stored):
-    ingest_once(connection, [posting(1, first_published=published)])
+def test_only_a_usable_posting_date_is_stored(db, connection, published, stored):
+    ingest_once(db, [posting(1, first_published=published)])
     assert connection.execute("SELECT posted_at FROM jobs").fetchall() == [(stored,)]
 
 
-def test_new_unchanged_changed_closed_and_reopened(connection):
-    assert ingest_once(connection, [posting(1), posting(2)]) == storage.Counts(new=2)
-    assert ingest_once(connection, [posting(1), posting(2)]) == storage.Counts(unchanged=2)
-    assert ingest_once(connection, [posting(1, "Staff Data Engineer")]) == storage.Counts(
-        changed=1, closed=1
-    )
-    assert ingest_once(connection, [posting(1, "Staff Data Engineer"), posting(2)]) == (
-        storage.Counts(unchanged=2)
-    )
+def test_new_unchanged_changed_closed_and_reopened(db, connection):
+    assert ingest_once(db, [posting(1), posting(2)]) == Counts(new=2)
+    assert ingest_once(db, [posting(1), posting(2)]) == Counts(unchanged=2)
+    assert ingest_once(db, [posting(1, "Staff Data Engineer")]) == Counts(changed=1, closed=1)
+    assert ingest_once(db, [posting(1, "Staff Data Engineer"), posting(2)]) == Counts(unchanged=2)
     open_jobs = connection.execute("SELECT COUNT(*) FROM jobs WHERE closed_at IS NULL")
     assert open_jobs.fetchone()[0] == 2
     versions = connection.execute("SELECT COUNT(*) FROM postings WHERE external_id = '1'")
     assert versions.fetchone()[0] == 2
 
 
-def test_timestamp_only_update_is_not_a_change(connection):
-    ingest_once(connection, [posting(1, updated_at="2026-01-01")])
-    assert ingest_once(connection, [posting(1, updated_at="2026-02-02")]).unchanged == 1
+def test_timestamp_only_update_is_not_a_change(db):
+    ingest_once(db, [posting(1, updated_at="2026-01-01")])
+    assert ingest_once(db, [posting(1, updated_at="2026-02-02")]).unchanged == 1
 
 
-def test_unparseable_posting_is_skipped_but_not_closed(connection):
-    ingest_once(connection, [posting(1)])
+def test_unparseable_posting_is_skipped_but_not_closed(db):
+    ingest_once(db, [posting(1)])
     broken = posting(1)
     del broken["title"]
     result = greenhouse.fetch("example", client_returning([broken]))
     assert len(result.errors) == 1
-    assert storage.save(connection, "greenhouse", "example", result).closed == 0
+    assert db.save_board("greenhouse", "example", result).closed == 0
 
 
-def test_failed_board_leaves_stored_jobs_open(connection):
-    ingest_once(connection, [posting(1)])
-    failures = ingest.run(connection, [("greenhouse", "example")], client_returning([], 404))
+def test_failed_board_leaves_stored_jobs_open(db, connection):
+    ingest_once(db, [posting(1)])
+    failures = ingest.run(db, [("greenhouse", "example")], client_returning([], 404))
     assert failures == 1
     closed = connection.execute("SELECT closed_at FROM jobs").fetchone()[0]
     assert closed is None
 
 
-def test_storage_error_does_not_stop_later_boards(connection, monkeypatch):
-    save = storage.save
+def test_storage_error_does_not_stop_later_boards(db, connection, monkeypatch):
+    save = db.save_board
 
-    def failing_save(connection, source, board, result):
+    def failing_save(source, board, result):
         if board == "one":
-            raise sqlite3.OperationalError("database is locked")
-        return save(connection, source, board, result)
+            raise StorageError("database is locked")
+        return save(source, board, result)
 
-    monkeypatch.setattr(storage, "save", failing_save)
+    monkeypatch.setattr(db, "save_board", failing_save)
     boards = [("greenhouse", "one"), ("greenhouse", "two")]
-    assert ingest.run(connection, boards, client_returning([posting(1)]), pause=0) == 1
+    assert ingest.run(db, boards, client_returning([posting(1)]), pause=0) == 1
     assert connection.execute("SELECT board FROM jobs").fetchall() == [("two",)]
+
+
+def test_board_that_cannot_be_stored_is_reported_and_undone(db, connection, capsys):
+    connection.execute("DROP TABLE postings")
+    assert ingest.run(db, [("greenhouse", "one")], client_returning([posting(1)])) == 1
+    assert "greenhouse/one: FAILED: could not store" in capsys.readouterr().out
+    assert connection.execute("SELECT * FROM jobs").fetchall() == []
 
 
 @pytest.mark.parametrize(
@@ -121,12 +117,12 @@ def test_storage_error_does_not_stop_later_boards(connection, monkeypatch):
     [{"title": "\ud800"}, {"title": "  "}, {"content": ""}],
     ids=["surrogate", "blank-title", "empty-content"],
 )
-def test_bad_posting_is_skipped_and_the_rest_are_stored(connection, bad):
-    ingest_once(connection, [posting(1)])
+def test_bad_posting_is_skipped_and_the_rest_are_stored(db, connection, bad):
+    ingest_once(db, [posting(1)])
     body = json.dumps({"jobs": [{**posting(1), **bad}, posting(2)]})
     transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body.encode()))
     client = httpx.Client(transport=transport)
-    assert ingest.run(connection, [("greenhouse", "example")], client) == 1
+    assert ingest.run(db, [("greenhouse", "example")], client) == 1
     rows = connection.execute(
         "SELECT external_id, title, description, closed_at FROM jobs ORDER BY external_id"
     ).fetchall()
@@ -138,21 +134,21 @@ def test_bad_posting_is_skipped_and_the_rest_are_stored(connection, bad):
     "body",
     ["<html>", "{}", "[]", '{"jobs": {}}', '{"jobs": ""}', '{"jobs": null}'],
 )
-def test_malformed_response_fails_the_board_and_closes_nothing(connection, body):
-    ingest_once(connection, [posting(1)])
+def test_malformed_response_fails_the_board_and_closes_nothing(db, connection, body):
+    ingest_once(db, [posting(1)])
     transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body.encode()))
     client = httpx.Client(transport=transport)
-    assert ingest.run(connection, [("greenhouse", "example")], client) == 1
+    assert ingest.run(db, [("greenhouse", "example")], client) == 1
     assert connection.execute("SELECT closed_at FROM jobs").fetchone()[0] is None
 
 
-def test_duplicate_job_id_is_counted_once_as_new(connection):
-    assert ingest_once(connection, [posting(7), posting(7)]) == storage.Counts(new=1, unchanged=1)
+def test_duplicate_job_id_is_counted_once_as_new(db):
+    assert ingest_once(db, [posting(7), posting(7)]) == Counts(new=1, unchanged=1)
 
 
-def test_reverted_posting_is_the_latest_raw_version(connection):
+def test_reverted_posting_is_the_latest_raw_version(db, connection):
     for metadata in ["a", "b", "a"]:
-        ingest_once(connection, [posting(1, metadata=metadata)])
+        ingest_once(db, [posting(1, metadata=metadata)])
     latest = connection.execute("SELECT raw_json FROM postings ORDER BY fetched_at DESC").fetchone()
     assert json.loads(latest[0])["metadata"] == "a"
 
@@ -203,13 +199,13 @@ def test_parser_assertion_skips_only_that_posting(monkeypatch):
 
 
 @pytest.mark.parametrize("missing", [True, False], ids=["absent", "null"])
-def test_missing_content_keeps_the_stored_description(connection, missing):
-    ingest_once(connection, [posting(1)])
+def test_missing_content_keeps_the_stored_description(db, connection, missing):
+    ingest_once(db, [posting(1)])
     broken = posting(1, content=None)
     if missing:
         del broken["content"]
     client = client_returning([broken, posting(2)])
-    assert ingest.run(connection, [("greenhouse", "example")], client) == 1
+    assert ingest.run(db, [("greenhouse", "example")], client) == 1
     stored = connection.execute("SELECT description FROM jobs WHERE external_id = '1'")
     assert stored.fetchone()[0] == "Build & run pipelines.\nPython"
 
@@ -288,36 +284,36 @@ def test_file_without_companies_exits_with_2(tmp_path, capsys, text):
     assert "lists no companies" in capsys.readouterr().out
 
 
-def test_board_fails_when_no_posting_can_be_parsed(connection):
-    ingest_once(connection, [posting(1)])
+def test_board_fails_when_no_posting_can_be_parsed(db):
+    ingest_once(db, [posting(1)])
     renamed = posting(1)
     renamed["name"] = renamed.pop("title")
-    assert ingest.run(connection, [("greenhouse", "example")], client_returning([renamed])) == 1
+    assert ingest.run(db, [("greenhouse", "example")], client_returning([renamed])) == 1
 
 
-def test_empty_board_is_not_a_failure(connection):
-    assert ingest.run(connection, [("greenhouse", "example")], client_returning([])) == 0
+def test_empty_board_is_not_a_failure(db):
+    assert ingest.run(db, [("greenhouse", "example")], client_returning([])) == 0
 
 
 @pytest.mark.parametrize("bad_entry", [None, "text", {"title": "No ID"}])
-def test_entry_without_id_is_skipped_and_closes_nothing(connection, bad_entry):
-    ingest_once(connection, [posting(1), posting(2)])
+def test_entry_without_id_is_skipped_and_closes_nothing(db, bad_entry):
+    ingest_once(db, [posting(1), posting(2)])
     client = client_returning([posting(1), bad_entry])
     result = greenhouse.fetch("example", client)
     assert len(result.errors) == 1
-    counts = storage.save(connection, "greenhouse", "example", result)
-    assert counts == storage.Counts(unchanged=1)
+    counts = db.save_board("greenhouse", "example", result)
+    assert counts == Counts(unchanged=1)
 
 
-def test_bad_entry_does_not_stop_later_boards(connection):
+def test_bad_entry_does_not_stop_later_boards(db):
     boards = [("greenhouse", "one"), ("greenhouse", "two")]
-    assert ingest.run(connection, boards, client_returning([None]), pause=0) == 2
+    assert ingest.run(db, boards, client_returning([None]), pause=0) == 2
 
 
-def test_raw_only_change_is_kept_without_counting_as_changed(connection):
-    ingest_once(connection, [posting(1, metadata="remote", updated_at="2026-01-01")])
-    ingest_once(connection, [posting(1, metadata="remote", updated_at="2026-02-02")])
-    assert ingest_once(connection, [posting(1, metadata="onsite")]).unchanged == 1
+def test_raw_only_change_is_kept_without_counting_as_changed(db, connection):
+    ingest_once(db, [posting(1, metadata="remote", updated_at="2026-01-01")])
+    ingest_once(db, [posting(1, metadata="remote", updated_at="2026-02-02")])
+    assert ingest_once(db, [posting(1, metadata="onsite")]).unchanged == 1
     rows = connection.execute("SELECT raw_json FROM postings ORDER BY rowid").fetchall()
     assert [json.loads(raw)["metadata"] for (raw,) in rows] == ["remote", "onsite"]
 
@@ -330,9 +326,9 @@ def test_malformed_yaml_is_reported_without_a_traceback(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("others", [[], [posting(1)]], ids=["all-skipped", "some-skipped"])
-def test_skipped_posting_cannot_add_lines_or_escape_codes(connection, capsys, others):
+def test_skipped_posting_cannot_add_lines_or_escape_codes(db, capsys, others):
     bad = posting(2, id="2\nFORGED\x1b[2J", title="")
-    ingest.run(connection, [("greenhouse", "example")], client_returning([*others, bad]))
+    ingest.run(db, [("greenhouse", "example")], client_returning([*others, bad]))
     out = capsys.readouterr().out
     assert "\x1b" not in out
     assert "\nFORGED" not in out
