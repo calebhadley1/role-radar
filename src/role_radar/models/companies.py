@@ -12,6 +12,7 @@ class Companies(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    ashby: list[BoardName] = []
     greenhouse: list[BoardName] = []
 
     @model_validator(mode="after")

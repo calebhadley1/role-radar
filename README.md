@@ -2,7 +2,7 @@
 
 A job-search pipeline that ingests new postings daily, evaluates them with Claude against criteria you choose, and notifies you about the matches.
 
-**Status:** ingestion from Greenhouse, evaluation with Claude and Discord notifications work. Daily scheduling is not set up yet.
+**Status:** ingestion from Greenhouse and Ashby, evaluation with Claude and Discord notifications work. Daily scheduling is not set up yet.
 
 ## Goal
 
@@ -68,11 +68,11 @@ Run the tests with:
 
 ## Design notes
 
-- [Job source options](docs/job-sources.md): why ingestion starts with Greenhouse, and what to add later.
+- [Job source options](docs/job-sources.md): why ingestion uses Greenhouse and Ashby, and what to add later.
 
 ## Roadmap
 
-- [x] Ingest from Greenhouse, with storage and change detection
+- [x] Ingest from Greenhouse and Ashby, with storage and change detection
 - [x] Evaluate jobs with Claude
 - [x] Notify of matches on Discord
 - [ ] Run daily on a schedule

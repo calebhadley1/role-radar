@@ -16,7 +16,7 @@ from role_radar.failures import MAX_CONSECUTIVE_FAILURES
 from role_radar.judges import claude
 from role_radar.models.criteria import Criteria
 from role_radar.models.jobs import FetchResult, Job
-from role_radar.sources import greenhouse
+from role_radar.sources.html import html_to_text
 from role_radar.storage import Store
 
 CRITERIA = Criteria(titles=["data engineer"], must_have=["Python"])
@@ -345,7 +345,7 @@ def test_elements_hidden_from_readers_are_dropped():
         '<span hidden>three</span><p style="visibility:hidden">four</p>'
         "<img hidden><p>After</p>"
     )
-    assert greenhouse.html_to_text(content) == "Visible\nAfter"
+    assert html_to_text(content) == "Visible\nAfter"
 
 
 def test_env_file_fills_only_unset_values(tmp_path, monkeypatch):
@@ -369,12 +369,12 @@ def test_env_file_fills_only_unset_values(tmp_path, monkeypatch):
     ids=["list-item", "paragraph", "block-after-p", "parent-closes", "cell", "nested-list"],
 )
 def test_unclosed_hidden_tag_does_not_drop_the_rest(content, expected):
-    assert greenhouse.html_to_text(content) == expected
+    assert html_to_text(content) == expected
 
 
 @pytest.mark.parametrize("style", ["backface-visibility: hidden", "-x-display: none"])
 def test_lookalike_style_does_not_hide_text(style):
-    assert greenhouse.html_to_text(f'<div style="{style}">Visible</div>') == "Visible"
+    assert html_to_text(f'<div style="{style}">Visible</div>') == "Visible"
 
 
 def test_unrestricted_location_and_empty_lists_are_not_sent(db):
@@ -453,7 +453,7 @@ def test_hidden_paragraph_ends_at_a_following_block():
         *("center", "dir", "listing", "xmp"),
     ):
         content = f"<p hidden>x<{tag}>Requires Python</{tag}>"
-        assert greenhouse.html_to_text(content) == "Requires Python", tag
+        assert html_to_text(content) == "Requires Python", tag
 
 
 def test_runs_without_a_console(tmp_path, monkeypatch):
@@ -468,4 +468,4 @@ def test_runs_without_a_console(tmp_path, monkeypatch):
 @pytest.mark.parametrize("tag", ["blockquote", "section", "article", "header", "footer", "pre"])
 def test_neighbouring_blocks_are_separate_lines(tag):
     content = f"<{tag}>Requires Python</{tag}><{tag}>Onsite</{tag}>"
-    assert greenhouse.html_to_text(content) == "Requires Python\nOnsite"
+    assert html_to_text(content) == "Requires Python\nOnsite"

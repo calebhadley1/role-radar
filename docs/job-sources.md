@@ -4,7 +4,7 @@ Researched in December 2026. APIs and terms change, so check the linked pages ag
 
 ## Decision
 
-Start with **Greenhouse**, and add **Ashby** next.
+Started with **Greenhouse**, then added **Ashby**.
 
 Greenhouse needs no key, returns full job descriptions and serves the employer's own posting. Full descriptions matter most here, because the evaluator can only judge what it is given.
 
@@ -67,15 +67,24 @@ One request per board.
 
 The Lever figure covers `descriptionPlain` only, so it understates the full posting.
 
+## Ashby details
+
+Checked against the API page and 1,274 live postings from four boards in December 2026.
+
+- **Pay:** 657 of the 662 OpenAI postings with a salary showed no figure in the description, so each pay range is added to it.
+- **Remote:** `isRemote` is also true for hybrid jobs. `workplaceType` tells them apart, and is added to the location.
+- **Unlisted:** the docs say a posting with `isListed: false` should only be reachable by direct link, so it is skipped.
+- **Dates:** `publishedAt` is when a job was last published, so a republished job looks new to `max_posting_age_days`.
+- **Company:** the response does not name the company, so the board name is used.
+
 ## Possible improvements
 
 | Improvement | When it is worth doing |
 |---|---|
-| Add an Ashby adapter | A company you want is not on Greenhouse |
-| Add a Lever adapter | Same, for Lever |
+| Add a Lever adapter | A company you want is on neither Greenhouse nor Ashby |
 | Add a search source such as Adzuna | You want to discover companies you have not listed |
 | Deduplicate across sources | As soon as two sources can return the same job |
 | Capture salary ranges | Salary becomes a filter. Greenhouse offers `pay_transparency=true` on single-job requests |
 | Prune old raw payloads | The database grows too large. The first run stored 1,616 jobs in about 32 MB |
 
-To add a source, write a module in `src/role_radar/sources/` with a class that takes an HTTP client and has a `fetch(board)` method. It returns a `FetchResult`, or raises `ItemFailed` if the board cannot be read. Then register it in `sources/__init__.py`, and add a field for it to `Companies` in `models/companies.py`.
+To add a source, write a module in `src/role_radar/sources/` with a class that takes an HTTP client and has a `fetch(board)` method. It returns a `FetchResult`, or raises `ItemFailed` if the board cannot be read. `sources/boards.py` and `sources/html.py` have the parts sources share. Then register it in `sources/__init__.py`, and add a field for it to `Companies` in `models/companies.py`.
