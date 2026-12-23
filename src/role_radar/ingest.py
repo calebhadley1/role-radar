@@ -27,7 +27,9 @@ def load_companies(path: Path) -> list[tuple[str, str]]:
             raise ValueError(f"{path}: unknown source {source!r}")
         if not isinstance(boards, list):
             raise ValueError(f"{path}: {source} must be a list of board names")
-        pairs.extend((source, str(board)) for board in boards)
+        if not all(isinstance(board, str) and board.strip() for board in boards):
+            raise ValueError(f"{path}: every {source} board name must be non-empty text")
+        pairs.extend((source, board) for board in boards)
     return pairs
 
 
@@ -37,9 +39,10 @@ def run(
     client: httpx.Client,
     pause: float = PAUSE_SECONDS,
 ) -> int:
-    """Ingest each board, printing a summary. Returns the number of boards that failed.
+    """Ingest each board, printing a summary. Returns the number of boards with failures.
 
-    A failed board is skipped, leaving its stored jobs as they were.
+    A board that cannot be fetched, parsed or stored is left as it was. A board with only some
+    unparseable postings is stored, but still counts as a failure.
     """
     failures = 0
     for index, (source, board) in enumerate(companies):
@@ -58,11 +61,18 @@ def run(
             )
             failures += 1
             continue
-        counts = storage.save(connection, source, board, result)
+        try:
+            counts = storage.save(connection, source, board, result)
+        except (sqlite3.Error, ValueError) as error:
+            print(f"{source}/{board}: FAILED: could not store: {error}")
+            failures += 1
+            continue
         print(
             f"{source}/{board}: {counts.new} new, {counts.changed} changed, "
             f"{counts.unchanged} unchanged, {counts.closed} closed, {len(result.errors)} skipped"
         )
         for message in result.errors:
             print(f"  skipped {message}")
+        if result.errors:
+            failures += 1
     return failures

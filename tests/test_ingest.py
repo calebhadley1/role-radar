@@ -1,7 +1,6 @@
 """Tests run offline against a fake Greenhouse API."""
 
 import json
-import sqlite3
 
 import httpx
 import pytest
@@ -85,6 +84,93 @@ def test_failed_board_leaves_stored_jobs_open(connection):
     assert closed is None
 
 
+def test_storage_error_does_not_stop_later_boards(connection):
+    def handler(request):
+        title = "\ud800" if "/one/" in request.url.path else "Data Engineer"
+        body = json.dumps({"jobs": [posting(1, title)]})
+        return httpx.Response(200, content=body.encode())
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    boards = [("greenhouse", "one"), ("greenhouse", "two")]
+    assert ingest.run(connection, boards, client, pause=0) == 1
+    assert connection.execute("SELECT board FROM jobs").fetchall() == [("two",)]
+
+
+def test_parser_assertion_skips_only_that_posting(monkeypatch):
+    feed = greenhouse._TextExtractor.feed
+
+    def failing_feed(parser, data):
+        if "<![x" in data:
+            raise AssertionError("unknown status keyword")
+        feed(parser, data)
+
+    monkeypatch.setattr(greenhouse._TextExtractor, "feed", failing_feed)
+    result = greenhouse.fetch("example", client_returning([posting(1, content="<![x"), posting(2)]))
+    assert [job.external_id for job in result.jobs] == ["2"]
+    assert result.listed_ids == {"1", "2"}
+    assert len(result.errors) == 1
+
+
+@pytest.mark.parametrize("missing", [True, False], ids=["absent", "null"])
+def test_missing_content_keeps_the_stored_description(connection, missing):
+    ingest_once(connection, [posting(1)])
+    broken = posting(1, content=None)
+    if missing:
+        del broken["content"]
+    client = client_returning([broken, posting(2)])
+    assert ingest.run(connection, [("greenhouse", "example")], client) == 1
+    stored = connection.execute("SELECT description FROM jobs WHERE external_id = '1'")
+    assert stored.fetchone()[0] == "Build & run pipelines.\nPython"
+
+
+def test_script_and_style_text_is_dropped():
+    content = "<style>p {}</style><p>Visible</p><script>hidden()</script>After"
+    assert greenhouse.html_to_text(content) == "Visible\nAfter"
+
+
+@pytest.mark.parametrize("failure", [429, 500, httpx.ConnectError("down")])
+@pytest.mark.parametrize("failed_attempts", [1, greenhouse.ATTEMPTS])
+def test_transient_failures_are_retried(monkeypatch, failure, failed_attempts):
+    pauses: list[float] = []
+    monkeypatch.setattr(greenhouse.time, "sleep", pauses.append)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) > failed_attempts:
+            return httpx.Response(200, json={"jobs": []})
+        if isinstance(failure, Exception):
+            raise failure
+        return httpx.Response(failure)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    if failed_attempts == greenhouse.ATTEMPTS:
+        with pytest.raises(httpx.HTTPError):
+            greenhouse.fetch("example", client)
+        assert len(calls) == greenhouse.ATTEMPTS
+        assert pauses == [2, 4]
+    else:
+        assert greenhouse.fetch("example", client).jobs == []
+        assert len(calls) == 2
+        assert pauses == [2]
+
+
+def test_client_error_is_not_retried(monkeypatch):
+    pauses: list[float] = []
+    monkeypatch.setattr(greenhouse.time, "sleep", pauses.append)
+    with pytest.raises(httpx.HTTPStatusError):
+        greenhouse.fetch("example", client_returning([], 404))
+    assert pauses == []
+
+
+@pytest.mark.parametrize("entry", ["", '""', "123"])
+def test_load_companies_rejects_bad_board_names(tmp_path, entry):
+    path = tmp_path / "companies.yaml"
+    path.write_text(f"greenhouse:\n  - {entry}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="non-empty text"):
+        ingest.load_companies(path)
+
+
 def test_board_name_cannot_alter_the_url():
     with pytest.raises(ValueError):
         greenhouse.fetch("../other", client_returning([]))
@@ -131,30 +217,6 @@ def test_raw_only_change_is_kept_without_counting_as_changed(connection):
     assert ingest_once(connection, [posting(1, metadata="onsite")]).unchanged == 1
     rows = connection.execute("SELECT raw_json FROM postings ORDER BY rowid").fetchall()
     assert [json.loads(raw)["metadata"] for (raw,) in rows] == ["remote", "onsite"]
-
-
-def test_database_from_before_raw_hash_is_upgraded(tmp_path):
-    path = tmp_path / "old.db"
-    old = sqlite3.connect(path)
-    old.execute(
-        "CREATE TABLE postings (source TEXT NOT NULL, board TEXT NOT NULL, "
-        "external_id TEXT NOT NULL, content_hash TEXT NOT NULL, fetched_at TEXT NOT NULL, "
-        "raw_json TEXT NOT NULL, PRIMARY KEY (source, board, external_id, content_hash))"
-    )
-    content_hash = greenhouse.parse_job("example", posting(1)).content_hash
-    old.execute(
-        "INSERT INTO postings VALUES ('greenhouse', 'example', '1', ?, 'then', ?)",
-        (content_hash, json.dumps(posting(1))),
-    )
-    old.commit()
-    old.close()
-
-    for _ in range(2):
-        connection = storage.connect(path)
-        ingest_once(connection, [posting(1)])
-        rows = connection.execute("SELECT fetched_at FROM postings").fetchall()
-        connection.close()
-        assert rows == [("then",)]
 
 
 def test_malformed_yaml_is_reported_without_a_traceback(tmp_path, capsys):

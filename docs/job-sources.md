@@ -51,19 +51,19 @@ Taken from third-party write-ups and **not verified**:
 
 ## Live test
 
-One request per board. "Matching titles" is a rough search for AI, ML and data platform titles, used only to gauge volume.
+One request per board.
 
-| Source | Board | Open jobs | Median description (characters, as returned) | Matching titles |
-|---|---|---|---|---|
-| Greenhouse | anthropic | 736 | 11,654 | 96 |
-| Greenhouse | databricks | 729 | 7,886 | 59 |
-| Greenhouse | scaleai | 151 | 8,712 | 34 |
-| Ashby | openai | 891 | 6,797 | 145 |
-| Ashby | ramp | 181 | 6,191 | 6 |
-| Ashby | notion | 174 | 7,703 | 5 |
-| Lever | palantir | 315 | 1,842 | 9 |
-| Jobicy | (feed) | 100 returned | 7,455 | 10 |
-| Remote OK | (feed) | 100 returned | 8,177 | 6 |
+| Source | Board | Open jobs | Median description (characters, as returned) |
+|---|---|---|---|
+| Greenhouse | anthropic | 736 | 11,654 |
+| Greenhouse | databricks | 729 | 7,886 |
+| Greenhouse | scaleai | 151 | 8,712 |
+| Ashby | openai | 891 | 6,797 |
+| Ashby | ramp | 181 | 6,191 |
+| Ashby | notion | 174 | 7,703 |
+| Lever | palantir | 315 | 1,842 |
+| Jobicy | (feed) | 100 returned | 7,455 |
+| Remote OK | (feed) | 100 returned | 8,177 |
 
 The Lever figure covers `descriptionPlain` only, so it understates the full posting.
 

@@ -17,23 +17,30 @@ API = "https://boards-api.greenhouse.io/v1/boards/{board}/jobs"
 BOARD_NAME = re.compile(r"[A-Za-z0-9_-]+")
 ATTEMPTS = 3
 BLOCK_TAGS = {"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr"}
+HIDDEN_TAGS = {"script", "style"}
 
 
 class _TextExtractor(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.parts: list[str] = []
+        self.hidden = False
 
     def handle_starttag(self, tag: str, attrs: list) -> None:
+        if tag in HIDDEN_TAGS:
+            self.hidden = True
         if tag in BLOCK_TAGS:
             self.parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
+        if tag in HIDDEN_TAGS:
+            self.hidden = False
         if tag in BLOCK_TAGS:
             self.parts.append("\n")
 
     def handle_data(self, data: str) -> None:
-        self.parts.append(data)
+        if not self.hidden:
+            self.parts.append(data)
 
 
 def html_to_text(content: str) -> str:
@@ -54,7 +61,7 @@ def parse_job(board: str, raw: dict[str, Any]) -> Job:
         company=raw.get("company_name") or board,
         location=(raw.get("location") or {}).get("name"),
         url=raw["absolute_url"],
-        description=html_to_text(raw.get("content") or ""),
+        description=html_to_text(raw["content"]),
         posted_at=raw.get("first_published"),
         raw=raw,
     )
@@ -94,6 +101,7 @@ def fetch(board: str, client: httpx.Client) -> FetchResult:
         listed_ids.add(external_id)
         try:
             jobs.append(parse_job(board, raw))
-        except (KeyError, TypeError, AttributeError, ValueError) as error:
+        except (KeyError, TypeError, AttributeError, ValueError, AssertionError) as error:
+            # html.parser raises AssertionError on some malformed markup.
             errors.append(f"job {external_id}: {type(error).__name__}: {error}")
     return FetchResult(jobs=jobs, listed_ids=listed_ids, errors=errors, ids_complete=ids_complete)

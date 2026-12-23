@@ -56,24 +56,7 @@ def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
     connection.executescript(SCHEMA)
-    _add_raw_hash(connection)
     return connection
-
-
-def _add_raw_hash(connection: sqlite3.Connection) -> None:
-    """Upgrade databases created before `postings` was keyed on the raw payload."""
-    columns = {row[1] for row in connection.execute("PRAGMA table_info(postings)")}
-    if "raw_hash" in columns:
-        return
-    connection.create_function("raw_hash", 1, lambda text: hash_raw(json.loads(text)))
-    connection.executescript(
-        "BEGIN;"
-        "ALTER TABLE postings RENAME TO postings_old;" + SCHEMA + "INSERT OR IGNORE INTO postings "
-        "SELECT source, board, external_id, content_hash, fetched_at, raw_json, "
-        "raw_hash(raw_json) FROM postings_old;"
-        "DROP TABLE postings_old;"
-        "COMMIT;"
-    )
 
 
 def save(

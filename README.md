@@ -27,7 +27,7 @@ Edit `private\companies.yaml` to list the companies you want to follow, then fet
 .\.venv\Scripts\role-radar.exe ingest
 ```
 
-Jobs are stored in `data/role_radar.db`. Each run reports new, changed, unchanged and closed jobs per company. A company that fails to load is reported and skipped, and the command exits with status 1.
+Jobs are stored in `data/role_radar.db`. Each run reports new, changed, unchanged and closed jobs per company. A company that fails to load or store is reported and skipped. Postings that cannot be parsed are listed and skipped. Either case makes the command exit with status 1.
 
 Run the tests with:
 
