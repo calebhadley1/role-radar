@@ -11,7 +11,7 @@ import anthropic
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from role_radar import storage
-from role_radar.config import load_yaml
+from role_radar.config import load_config
 from role_radar.text import printable
 
 MODEL = "claude-haiku-5-5"
@@ -87,10 +87,7 @@ class Verdict(BaseModel):
 
 
 def load_criteria(path: Path) -> Criteria:
-    try:
-        return Criteria.model_validate(load_yaml(path))
-    except ValueError as error:
-        raise ValueError(f"{path}: {error}") from error
+    return load_config(path, Criteria)
 
 
 def _words(text: str) -> set[str]:

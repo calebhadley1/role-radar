@@ -3,32 +3,34 @@
 import sqlite3
 import time
 from pathlib import Path
+from typing import Annotated
 
 import httpx
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from role_radar import storage
-from role_radar.config import load_yaml
+from role_radar.config import load_config
 from role_radar.sources import SOURCES
 from role_radar.text import printable
 
 PAUSE_SECONDS = 1.0
 
 
+BoardName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class Companies(BaseModel):
+    """The boards to follow, with one field for each entry in SOURCES."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    greenhouse: list[BoardName] = []
+
+
 def load_companies(path: Path) -> list[tuple[str, str]]:
-    """Read `{source: [board, ...]}` from YAML into (source, board) pairs."""
-    config = load_yaml(path) or {}
-    if not isinstance(config, dict):
-        raise ValueError(f"{path}: expected a mapping of source name to a list of boards")
-    pairs: list[tuple[str, str]] = []
-    for source, boards in config.items():
-        if source not in SOURCES:
-            raise ValueError(f"{path}: unknown source {source!r}")
-        if not isinstance(boards, list):
-            raise ValueError(f"{path}: {source} must be a list of board names")
-        if not all(isinstance(board, str) and board.strip() for board in boards):
-            raise ValueError(f"{path}: every {source} board name must be non-empty text")
-        pairs.extend((source, board) for board in boards)
-    return pairs
+    """Read the companies file into (source, board) pairs."""
+    companies = load_config(path, Companies)
+    return [(source, board) for source, boards in companies for board in boards]
 
 
 def run(

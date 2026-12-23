@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from role_radar import cli, ingest, storage
-from role_radar.sources import greenhouse
+from role_radar.sources import SOURCES, greenhouse
 
 
 def posting(job_id: int, title: str = "Data Engineer", **extra) -> dict:
@@ -160,8 +160,8 @@ def test_reverted_posting_is_the_latest_raw_version(connection):
 @pytest.mark.parametrize(
     ("text", "message"),
     [
-        ("- one\n", "expected a mapping"),
-        ("greenhouse: one\n", "must be a list"),
+        ("- one\n", "valid dictionary"),
+        ("greenhouse: one\n", "valid list"),
         ("greenhouse:\n  - one\ngreenhouse:\n  - two\n", "duplicate key"),
     ],
 )
@@ -258,7 +258,7 @@ def test_client_error_is_not_retried(monkeypatch):
 def test_load_companies_rejects_bad_board_names(tmp_path, entry):
     path = tmp_path / "companies.yaml"
     path.write_text(f"greenhouse:\n  - {entry}\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="non-empty text"):
+    with pytest.raises(ValueError, match="valid string|at least 1 character"):
         ingest.load_companies(path)
 
 
@@ -274,6 +274,18 @@ def test_load_companies(tmp_path):
     path.write_text("unknown:\n  - one\n", encoding="utf-8")
     with pytest.raises(ValueError):
         ingest.load_companies(path)
+
+
+def test_every_source_can_be_configured():
+    assert set(ingest.Companies.model_fields) == set(SOURCES)
+
+
+@pytest.mark.parametrize("text", ["", "# nothing yet\n", "greenhouse: []\n"])
+def test_file_without_companies_exits_with_2(tmp_path, capsys, text):
+    path = tmp_path / "companies.yaml"
+    path.write_text(text, encoding="utf-8")
+    assert cli.main(["ingest", "--companies", str(path), "--db", str(tmp_path / "x.db")]) == 2
+    assert "lists no companies" in capsys.readouterr().out
 
 
 def test_board_fails_when_no_posting_can_be_parsed(connection):
