@@ -78,4 +78,4 @@ The Lever figure covers `descriptionPlain` only, so it understates the full post
 | Capture salary ranges | Salary becomes a filter. Greenhouse offers `pay_transparency=true` on single-job requests |
 | Prune old raw payloads | The database grows too large. The first run stored 1,616 jobs in about 32 MB |
 
-To add a source, write a module in `src/role_radar/sources/` with a `fetch(board, client)` function that returns a `FetchResult`, register it in `sources/__init__.py`, and add a field for it to `Companies` in `ingest.py`.
+To add a source, write a module in `src/role_radar/sources/` with a class that takes an HTTP client and has a `fetch(board)` method. It returns a `FetchResult`, or raises `ItemFailed` if the board cannot be read. Then register it in `sources/__init__.py`, and add a field for it to `Companies` in `ingest.py`.

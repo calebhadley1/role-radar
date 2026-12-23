@@ -9,7 +9,13 @@ import anthropic
 import httpx
 from dotenv import dotenv_values
 
-from role_radar import evaluate, ingest, notify
+from role_radar.claude import ClaudeJudge
+from role_radar.criteria import Criteria, load_criteria
+from role_radar.discord import DiscordChannel
+from role_radar.evaluate import Evaluator
+from role_radar.ingest import Ingestor, load_companies
+from role_radar.notify import Notifier
+from role_radar.sources import SOURCES
 from role_radar.storage import Store
 
 
@@ -29,7 +35,7 @@ def _load_env_file() -> None:
 
 def _ingest(args: argparse.Namespace) -> int:
     try:
-        companies = ingest.load_companies(args.companies)
+        companies = load_companies(args.companies)
     except FileNotFoundError:
         print(f"{args.companies} not found. Copy companies.example.yaml there and edit it.")
         return 2
@@ -44,14 +50,15 @@ def _ingest(args: argparse.Namespace) -> int:
         Store(args.db) as store,
         httpx.Client(timeout=60, headers={"User-Agent": "role-radar"}) as client,
     ):
-        failures = ingest.run(store, companies, client)
+        sources = {name: source(client) for name, source in SOURCES.items()}
+        failures = Ingestor(store, sources).run(companies)
     return 1 if failures else 0
 
 
-def _load_criteria(path: Path) -> evaluate.Criteria | None:
+def _load_criteria(path: Path) -> Criteria | None:
     """The criteria, or None after printing what is wrong with the file."""
     try:
-        return evaluate.load_criteria(path)
+        return load_criteria(path)
     except FileNotFoundError:
         print(f"{path} not found. Copy criteria.example.yaml there and edit it.")
     except ValueError as error:
@@ -69,7 +76,7 @@ def _evaluate(args: argparse.Namespace) -> int:
         Store(args.db) as store,
         anthropic.Anthropic() as client,
     ):
-        failures = evaluate.run(store, criteria, client, args.limit)
+        failures = Evaluator(store, ClaudeJudge(client, criteria), criteria).run(args.limit)
     return 1 if failures else 0
 
 
@@ -87,7 +94,8 @@ def _notify(args: argparse.Namespace) -> int:
         Store(args.db) as store,
         httpx.Client(timeout=60, headers={"User-Agent": "role-radar"}) as client,
     ):
-        failures = notify.run(store, webhook_url, client, criteria.max_posting_age_days)
+        channel = DiscordChannel(client, webhook_url)
+        failures = Notifier(store, channel, criteria.max_posting_age_days).run()
     return 1 if failures else 0
 
 

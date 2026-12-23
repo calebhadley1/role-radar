@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from role_radar.failures import ItemFailed
 from role_radar.models import FetchResult, Job
 
 API = "https://boards-api.greenhouse.io/v1/boards/{board}/jobs"
@@ -141,27 +142,39 @@ def _get(client: httpx.Client, url: str) -> httpx.Response:
     raise AssertionError("unreachable")
 
 
-def fetch(board: str, client: httpx.Client) -> FetchResult:
-    if not BOARD_NAME.fullmatch(board):
-        raise ValueError(f"invalid Greenhouse board name: {board!r}")
-    payload = _get(client, API.format(board=board)).json()
+class GreenhouseSource:
+    def __init__(self, client: httpx.Client) -> None:
+        self._client = client
 
-    jobs: list[Job] = []
-    listed_ids: set[str] = set()
-    errors: list[str] = []
-    ids_complete = True
-    if not isinstance(payload["jobs"], list):
-        raise ValueError("unexpected response: 'jobs' is not a list")
-    for position, raw in enumerate(payload["jobs"]):
-        if not isinstance(raw, dict) or raw.get("id") is None:
-            errors.append(f"entry {position}: no job ID")
-            ids_complete = False
-            continue
-        external_id = str(raw["id"])
-        listed_ids.add(external_id)
+    def fetch(self, board: str) -> FetchResult:
         try:
-            jobs.append(parse_job(board, raw))
-        except (KeyError, TypeError, AttributeError, ValueError, AssertionError) as error:
-            # html.parser raises AssertionError on some malformed markup.
-            errors.append(f"job {external_id}: {type(error).__name__}: {error}")
-    return FetchResult(jobs=jobs, listed_ids=listed_ids, errors=errors, ids_complete=ids_complete)
+            return self._fetch(board)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+            raise ItemFailed(str(error)) from error
+
+    def _fetch(self, board: str) -> FetchResult:
+        if not BOARD_NAME.fullmatch(board):
+            raise ValueError(f"invalid Greenhouse board name: {board!r}")
+        payload = _get(self._client, API.format(board=board)).json()
+
+        jobs: list[Job] = []
+        listed_ids: set[str] = set()
+        errors: list[str] = []
+        ids_complete = True
+        if not isinstance(payload["jobs"], list):
+            raise ValueError("unexpected response: 'jobs' is not a list")
+        for position, raw in enumerate(payload["jobs"]):
+            if not isinstance(raw, dict) or raw.get("id") is None:
+                errors.append(f"entry {position}: no job ID")
+                ids_complete = False
+                continue
+            external_id = str(raw["id"])
+            listed_ids.add(external_id)
+            try:
+                jobs.append(parse_job(board, raw))
+            except (KeyError, TypeError, AttributeError, ValueError, AssertionError) as error:
+                # html.parser raises AssertionError on some malformed markup.
+                errors.append(f"job {external_id}: {type(error).__name__}: {error}")
+        return FetchResult(
+            jobs=jobs, listed_ids=listed_ids, errors=errors, ids_complete=ids_complete
+        )

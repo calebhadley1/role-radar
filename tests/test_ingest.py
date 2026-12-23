@@ -5,7 +5,9 @@ import json
 import httpx
 import pytest
 
-from role_radar import cli, ingest
+from role_radar import cli
+from role_radar.failures import ItemFailed
+from role_radar.ingest import Companies, Ingestor, load_companies
 from role_radar.sources import SOURCES, greenhouse
 from role_radar.storage import Counts, StorageError
 
@@ -31,8 +33,16 @@ def client_returning(jobs: list[dict], status: int = 200) -> httpx.Client:
     return httpx.Client(transport=transport)
 
 
+def fetch(board, client):
+    return greenhouse.GreenhouseSource(client).fetch(board)
+
+
+def ingest(db, boards, client):
+    return Ingestor(db, {"greenhouse": greenhouse.GreenhouseSource(client)}, pause=0).run(boards)
+
+
 def ingest_once(db, jobs):
-    result = greenhouse.fetch("example", client_returning(jobs))
+    result = fetch("example", client_returning(jobs))
     return db.save_board("greenhouse", "example", result)
 
 
@@ -78,14 +88,14 @@ def test_unparseable_posting_is_skipped_but_not_closed(db):
     ingest_once(db, [posting(1)])
     broken = posting(1)
     del broken["title"]
-    result = greenhouse.fetch("example", client_returning([broken]))
+    result = fetch("example", client_returning([broken]))
     assert len(result.errors) == 1
     assert db.save_board("greenhouse", "example", result).closed == 0
 
 
 def test_failed_board_leaves_stored_jobs_open(db, connection):
     ingest_once(db, [posting(1)])
-    failures = ingest.run(db, [("greenhouse", "example")], client_returning([], 404))
+    failures = ingest(db, [("greenhouse", "example")], client_returning([], 404))
     assert failures == 1
     closed = connection.execute("SELECT closed_at FROM jobs").fetchone()[0]
     assert closed is None
@@ -101,13 +111,13 @@ def test_storage_error_does_not_stop_later_boards(db, connection, monkeypatch):
 
     monkeypatch.setattr(db, "save_board", failing_save)
     boards = [("greenhouse", "one"), ("greenhouse", "two")]
-    assert ingest.run(db, boards, client_returning([posting(1)]), pause=0) == 1
+    assert ingest(db, boards, client_returning([posting(1)])) == 1
     assert connection.execute("SELECT board FROM jobs").fetchall() == [("two",)]
 
 
 def test_board_that_cannot_be_stored_is_reported_and_undone(db, connection, capsys):
     connection.execute("DROP TABLE postings")
-    assert ingest.run(db, [("greenhouse", "one")], client_returning([posting(1)])) == 1
+    assert ingest(db, [("greenhouse", "one")], client_returning([posting(1)])) == 1
     assert "greenhouse/one: FAILED: could not store" in capsys.readouterr().out
     assert connection.execute("SELECT * FROM jobs").fetchall() == []
 
@@ -122,7 +132,7 @@ def test_bad_posting_is_skipped_and_the_rest_are_stored(db, connection, bad):
     body = json.dumps({"jobs": [{**posting(1), **bad}, posting(2)]})
     transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body.encode()))
     client = httpx.Client(transport=transport)
-    assert ingest.run(db, [("greenhouse", "example")], client) == 1
+    assert ingest(db, [("greenhouse", "example")], client) == 1
     rows = connection.execute(
         "SELECT external_id, title, description, closed_at FROM jobs ORDER BY external_id"
     ).fetchall()
@@ -138,7 +148,7 @@ def test_malformed_response_fails_the_board_and_closes_nothing(db, connection, b
     ingest_once(db, [posting(1)])
     transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body.encode()))
     client = httpx.Client(transport=transport)
-    assert ingest.run(db, [("greenhouse", "example")], client) == 1
+    assert ingest(db, [("greenhouse", "example")], client) == 1
     assert connection.execute("SELECT closed_at FROM jobs").fetchone()[0] is None
 
 
@@ -165,7 +175,7 @@ def test_load_companies_rejects_bad_files(tmp_path, text, message):
     path = tmp_path / "companies.yaml"
     path.write_text(text, encoding="utf-8")
     with pytest.raises(ValueError, match=message):
-        ingest.load_companies(path)
+        load_companies(path)
 
 
 def test_missing_companies_file_exits_with_2(tmp_path, capsys):
@@ -192,7 +202,7 @@ def test_parser_assertion_skips_only_that_posting(monkeypatch):
         feed(parser, data)
 
     monkeypatch.setattr(greenhouse._TextExtractor, "feed", failing_feed)
-    result = greenhouse.fetch("example", client_returning([posting(1, content="<![x"), posting(2)]))
+    result = fetch("example", client_returning([posting(1, content="<![x"), posting(2)]))
     assert [job.external_id for job in result.jobs] == ["2"]
     assert result.listed_ids == {"1", "2"}
     assert len(result.errors) == 1
@@ -205,7 +215,7 @@ def test_missing_content_keeps_the_stored_description(db, connection, missing):
     if missing:
         del broken["content"]
     client = client_returning([broken, posting(2)])
-    assert ingest.run(db, [("greenhouse", "example")], client) == 1
+    assert ingest(db, [("greenhouse", "example")], client) == 1
     stored = connection.execute("SELECT description FROM jobs WHERE external_id = '1'")
     assert stored.fetchone()[0] == "Build & run pipelines.\nPython"
 
@@ -232,12 +242,12 @@ def test_transient_failures_are_retried(monkeypatch, failure, failed_attempts):
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     if failed_attempts == greenhouse.ATTEMPTS:
-        with pytest.raises(httpx.HTTPError):
-            greenhouse.fetch("example", client)
+        with pytest.raises(ItemFailed):
+            fetch("example", client)
         assert len(calls) == greenhouse.ATTEMPTS
         assert pauses == [2, 4]
     else:
-        assert greenhouse.fetch("example", client).jobs == []
+        assert fetch("example", client).jobs == []
         assert len(calls) == 2
         assert pauses == [2]
 
@@ -245,8 +255,8 @@ def test_transient_failures_are_retried(monkeypatch, failure, failed_attempts):
 def test_client_error_is_not_retried(monkeypatch):
     pauses: list[float] = []
     monkeypatch.setattr(greenhouse.time, "sleep", pauses.append)
-    with pytest.raises(httpx.HTTPStatusError):
-        greenhouse.fetch("example", client_returning([], 404))
+    with pytest.raises(ItemFailed, match="404"):
+        fetch("example", client_returning([], 404))
     assert pauses == []
 
 
@@ -255,25 +265,25 @@ def test_load_companies_rejects_bad_board_names(tmp_path, entry):
     path = tmp_path / "companies.yaml"
     path.write_text(f"greenhouse:\n  - {entry}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="valid string|at least 1 character"):
-        ingest.load_companies(path)
+        load_companies(path)
 
 
 def test_board_name_cannot_alter_the_url():
-    with pytest.raises(ValueError):
-        greenhouse.fetch("../other", client_returning([]))
+    with pytest.raises(ItemFailed, match="invalid Greenhouse board name"):
+        fetch("../other", client_returning([]))
 
 
 def test_load_companies(tmp_path):
     path = tmp_path / "companies.yaml"
     path.write_text("greenhouse:\n  - one\n  - two\n", encoding="utf-8")
-    assert ingest.load_companies(path) == [("greenhouse", "one"), ("greenhouse", "two")]
+    assert load_companies(path) == [("greenhouse", "one"), ("greenhouse", "two")]
     path.write_text("unknown:\n  - one\n", encoding="utf-8")
     with pytest.raises(ValueError):
-        ingest.load_companies(path)
+        load_companies(path)
 
 
 def test_every_source_can_be_configured():
-    assert set(ingest.Companies.model_fields) == set(SOURCES)
+    assert set(Companies.model_fields) == set(SOURCES)
 
 
 @pytest.mark.parametrize("text", ["", "# nothing yet\n", "greenhouse: []\n"])
@@ -288,18 +298,18 @@ def test_board_fails_when_no_posting_can_be_parsed(db):
     ingest_once(db, [posting(1)])
     renamed = posting(1)
     renamed["name"] = renamed.pop("title")
-    assert ingest.run(db, [("greenhouse", "example")], client_returning([renamed])) == 1
+    assert ingest(db, [("greenhouse", "example")], client_returning([renamed])) == 1
 
 
 def test_empty_board_is_not_a_failure(db):
-    assert ingest.run(db, [("greenhouse", "example")], client_returning([])) == 0
+    assert ingest(db, [("greenhouse", "example")], client_returning([])) == 0
 
 
 @pytest.mark.parametrize("bad_entry", [None, "text", {"title": "No ID"}])
 def test_entry_without_id_is_skipped_and_closes_nothing(db, bad_entry):
     ingest_once(db, [posting(1), posting(2)])
     client = client_returning([posting(1), bad_entry])
-    result = greenhouse.fetch("example", client)
+    result = fetch("example", client)
     assert len(result.errors) == 1
     counts = db.save_board("greenhouse", "example", result)
     assert counts == Counts(unchanged=1)
@@ -307,7 +317,7 @@ def test_entry_without_id_is_skipped_and_closes_nothing(db, bad_entry):
 
 def test_bad_entry_does_not_stop_later_boards(db):
     boards = [("greenhouse", "one"), ("greenhouse", "two")]
-    assert ingest.run(db, boards, client_returning([None]), pause=0) == 2
+    assert ingest(db, boards, client_returning([None])) == 2
 
 
 def test_raw_only_change_is_kept_without_counting_as_changed(db, connection):
@@ -328,7 +338,7 @@ def test_malformed_yaml_is_reported_without_a_traceback(tmp_path, capsys):
 @pytest.mark.parametrize("others", [[], [posting(1)]], ids=["all-skipped", "some-skipped"])
 def test_skipped_posting_cannot_add_lines_or_escape_codes(db, capsys, others):
     bad = posting(2, id="2\nFORGED\x1b[2J", title="")
-    ingest.run(db, [("greenhouse", "example")], client_returning([*others, bad]))
+    ingest(db, [("greenhouse", "example")], client_returning([*others, bad]))
     out = capsys.readouterr().out
     assert "\x1b" not in out
     assert "\nFORGED" not in out
