@@ -43,18 +43,24 @@ def fetch_jobs(
     url: str,
     params: dict[str, str],
     parse: Callable[[dict[str, Any]], Job],
+    is_listed: Callable[[dict[str, Any]], bool] = lambda raw: True,
 ) -> FetchResult:
     """Fetch a board that answers `{"jobs": [...]}`. Raises ItemFailed if it cannot be read.
 
     A posting that `parse` cannot handle is reported and skipped, but still counts as listed.
+    One that is not `is_listed` is left out, as if the board had not returned it.
     """
     try:
-        return _collect(_get(client, url, params).json()["jobs"], parse)
+        return _collect(_get(client, url, params).json()["jobs"], parse, is_listed)
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
         raise ItemFailed(str(error)) from error
 
 
-def _collect(postings: Any, parse: Callable[[dict[str, Any]], Job]) -> FetchResult:
+def _collect(
+    postings: Any,
+    parse: Callable[[dict[str, Any]], Job],
+    is_listed: Callable[[dict[str, Any]], bool],
+) -> FetchResult:
     if not isinstance(postings, list):
         raise ValueError("unexpected response: 'jobs' is not a list")
     jobs: list[Job] = []
@@ -65,6 +71,8 @@ def _collect(postings: Any, parse: Callable[[dict[str, Any]], Job]) -> FetchResu
         if not isinstance(raw, dict) or raw.get("id") is None:
             errors.append(f"entry {position}: no job ID")
             ids_complete = False
+            continue
+        if not is_listed(raw):
             continue
         external_id = str(raw["id"])
         listed_ids.add(external_id)

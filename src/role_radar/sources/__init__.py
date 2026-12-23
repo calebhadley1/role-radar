@@ -6,6 +6,7 @@ from typing import Protocol
 import httpx
 
 from role_radar.models.jobs import FetchResult
+from role_radar.sources.ashby import AshbySource
 from role_radar.sources.greenhouse import GreenhouseSource
 
 
@@ -15,4 +16,7 @@ class JobSource(Protocol):
         ...
 
 
-SOURCES: dict[str, Callable[[httpx.Client], JobSource]] = {"greenhouse": GreenhouseSource}
+SOURCES: dict[str, Callable[[httpx.Client], JobSource]] = {
+    "ashby": AshbySource,
+    "greenhouse": GreenhouseSource,
+}
