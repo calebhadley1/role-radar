@@ -84,11 +84,16 @@ def fetch(board: str, client: httpx.Client) -> FetchResult:
     jobs: list[Job] = []
     listed_ids: set[str] = set()
     errors: list[str] = []
-    for raw in payload["jobs"]:
-        external_id = str(raw.get("id"))
+    ids_complete = True
+    for position, raw in enumerate(payload["jobs"]):
+        if not isinstance(raw, dict) or raw.get("id") is None:
+            errors.append(f"entry {position}: no job ID")
+            ids_complete = False
+            continue
+        external_id = str(raw["id"])
         listed_ids.add(external_id)
         try:
             jobs.append(parse_job(board, raw))
         except (KeyError, TypeError, AttributeError, ValueError) as error:
             errors.append(f"job {external_id}: {type(error).__name__}: {error}")
-    return FetchResult(jobs=jobs, listed_ids=listed_ids, errors=errors)
+    return FetchResult(jobs=jobs, listed_ids=listed_ids, errors=errors, ids_complete=ids_complete)

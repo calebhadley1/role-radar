@@ -1,9 +1,12 @@
 """Tests run offline against a fake Greenhouse API."""
 
+import json
+import sqlite3
+
 import httpx
 import pytest
 
-from role_radar import ingest, storage
+from role_radar import cli, ingest, storage
 from role_radar.sources import greenhouse
 
 
@@ -94,3 +97,68 @@ def test_load_companies(tmp_path):
     path.write_text("unknown:\n  - one\n", encoding="utf-8")
     with pytest.raises(ValueError):
         ingest.load_companies(path)
+
+
+def test_board_fails_when_no_posting_can_be_parsed(connection):
+    ingest_once(connection, [posting(1)])
+    renamed = posting(1)
+    renamed["name"] = renamed.pop("title")
+    assert ingest.run(connection, [("greenhouse", "example")], client_returning([renamed])) == 1
+
+
+def test_empty_board_is_not_a_failure(connection):
+    assert ingest.run(connection, [("greenhouse", "example")], client_returning([])) == 0
+
+
+@pytest.mark.parametrize("bad_entry", [None, "text", {"title": "No ID"}])
+def test_entry_without_id_is_skipped_and_closes_nothing(connection, bad_entry):
+    ingest_once(connection, [posting(1), posting(2)])
+    client = client_returning([posting(1), bad_entry])
+    result = greenhouse.fetch("example", client)
+    assert len(result.errors) == 1
+    counts = storage.save(connection, "greenhouse", "example", result)
+    assert counts == storage.Counts(unchanged=1)
+
+
+def test_bad_entry_does_not_stop_later_boards(connection):
+    boards = [("greenhouse", "one"), ("greenhouse", "two")]
+    assert ingest.run(connection, boards, client_returning([None]), pause=0) == 2
+
+
+def test_raw_only_change_is_kept_without_counting_as_changed(connection):
+    ingest_once(connection, [posting(1, metadata="remote", updated_at="2026-01-01")])
+    ingest_once(connection, [posting(1, metadata="remote", updated_at="2026-02-02")])
+    assert ingest_once(connection, [posting(1, metadata="onsite")]).unchanged == 1
+    rows = connection.execute("SELECT raw_json FROM postings ORDER BY rowid").fetchall()
+    assert [json.loads(raw)["metadata"] for (raw,) in rows] == ["remote", "onsite"]
+
+
+def test_database_from_before_raw_hash_is_upgraded(tmp_path):
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.execute(
+        "CREATE TABLE postings (source TEXT NOT NULL, board TEXT NOT NULL, "
+        "external_id TEXT NOT NULL, content_hash TEXT NOT NULL, fetched_at TEXT NOT NULL, "
+        "raw_json TEXT NOT NULL, PRIMARY KEY (source, board, external_id, content_hash))"
+    )
+    content_hash = greenhouse.parse_job("example", posting(1)).content_hash
+    old.execute(
+        "INSERT INTO postings VALUES ('greenhouse', 'example', '1', ?, 'then', ?)",
+        (content_hash, json.dumps(posting(1))),
+    )
+    old.commit()
+    old.close()
+
+    for _ in range(2):
+        connection = storage.connect(path)
+        ingest_once(connection, [posting(1)])
+        rows = connection.execute("SELECT fetched_at FROM postings").fetchall()
+        connection.close()
+        assert rows == [("then",)]
+
+
+def test_malformed_yaml_is_reported_without_a_traceback(tmp_path, capsys):
+    path = tmp_path / "companies.yaml"
+    path.write_text("greenhouse:\n  - one\n - two\n", encoding="utf-8")
+    assert cli.main(["ingest", "--companies", str(path), "--db", str(tmp_path / "x.db")]) == 2
+    assert "invalid YAML" in capsys.readouterr().out

@@ -1,7 +1,8 @@
 """SQLite storage.
 
 `jobs` holds the current state of each posting. `postings` keeps every distinct version of
-the raw payload, so new evaluation logic can be re-run over old data.
+the raw payload (ignoring timestamp-only updates), so new evaluation logic can be re-run over
+old data.
 """
 
 import json
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from role_radar.models import FetchResult
+from role_radar.models import FetchResult, hash_raw
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -37,7 +38,8 @@ CREATE TABLE IF NOT EXISTS postings (
     content_hash TEXT NOT NULL,
     fetched_at TEXT NOT NULL,
     raw_json TEXT NOT NULL,
-    PRIMARY KEY (source, board, external_id, content_hash)
+    raw_hash TEXT NOT NULL,
+    PRIMARY KEY (source, board, external_id, raw_hash)
 );
 """
 
@@ -54,7 +56,24 @@ def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
     connection.executescript(SCHEMA)
+    _add_raw_hash(connection)
     return connection
+
+
+def _add_raw_hash(connection: sqlite3.Connection) -> None:
+    """Upgrade databases created before `postings` was keyed on the raw payload."""
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(postings)")}
+    if "raw_hash" in columns:
+        return
+    connection.create_function("raw_hash", 1, lambda text: hash_raw(json.loads(text)))
+    connection.executescript(
+        "BEGIN;"
+        "ALTER TABLE postings RENAME TO postings_old;" + SCHEMA + "INSERT OR IGNORE INTO postings "
+        "SELECT source, board, external_id, content_hash, fetched_at, raw_json, "
+        "raw_hash(raw_json) FROM postings_old;"
+        "DROP TABLE postings_old;"
+        "COMMIT;"
+    )
 
 
 def save(
@@ -66,7 +85,8 @@ def save(
 ) -> Counts:
     """Store one board's fetch in a single transaction.
 
-    Open jobs that the board no longer lists are marked closed.
+    Open jobs that the board no longer lists are marked closed, unless some listed IDs could
+    not be read.
     """
     timestamp = (now or datetime.now(UTC)).isoformat()
     counts = Counts()
@@ -120,11 +140,11 @@ def save(
                 ),
             )
             connection.execute(
-                "INSERT OR IGNORE INTO postings VALUES (?, ?, ?, ?, ?, ?)",
-                (*key, content_hash, timestamp, json.dumps(job.raw)),
+                "INSERT OR IGNORE INTO postings VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (*key, content_hash, timestamp, json.dumps(job.raw), hash_raw(job.raw)),
             )
         for external_id, (_, closed_at) in known.items():
-            if closed_at is None and external_id not in result.listed_ids:
+            if result.ids_complete and closed_at is None and external_id not in result.listed_ids:
                 connection.execute(
                     "UPDATE jobs SET closed_at = ? "
                     "WHERE source = ? AND board = ? AND external_id = ?",

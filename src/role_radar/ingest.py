@@ -15,7 +15,10 @@ PAUSE_SECONDS = 1.0
 
 def load_companies(path: Path) -> list[tuple[str, str]]:
     """Read `{source: [board, ...]}` from YAML into (source, board) pairs."""
-    config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    try:
+        config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as error:
+        raise ValueError(f"{path}: invalid YAML: {error}") from error
     if not isinstance(config, dict):
         raise ValueError(f"{path}: expected a mapping of source name to a list of boards")
     pairs: list[tuple[str, str]] = []
@@ -46,6 +49,13 @@ def run(
             result = SOURCES[source](board, client)
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
             print(f"{source}/{board}: FAILED: {error}")
+            failures += 1
+            continue
+        if result.errors and not result.jobs:
+            print(
+                f"{source}/{board}: FAILED: none of {len(result.errors)} postings could be "
+                f"parsed, first error: {result.errors[0]}"
+            )
             failures += 1
             continue
         counts = storage.save(connection, source, board, result)
