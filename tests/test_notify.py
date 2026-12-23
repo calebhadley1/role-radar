@@ -42,10 +42,12 @@ class FakeDiscord:
     def __init__(self, *responses: httpx.Response | Exception) -> None:
         self.responses = list(responses)
         self.messages: list[dict] = []
+        self.urls: list[httpx.URL] = []
         self.client = httpx.Client(transport=httpx.MockTransport(self.handle))
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.messages.append(json.loads(request.content))
+        self.urls.append(request.url)
         response = self.responses.pop(0) if self.responses else httpx.Response(204)
         if isinstance(response, Exception):
             raise response
@@ -118,8 +120,52 @@ def test_posting_text_cannot_ping_or_disguise_links(connection):
     message = fake.messages[0]
     assert message["allowed_mentions"] == {"parse": []}
     assert message["flags"] == notify.SUPPRESS_EMBEDS
-    assert r"\[Apply\]\(https://bad.example\) now" in message["content"]
+    assert "\\[Apply\\]\\(https:\u200b//bad.example\\) now" in message["content"]
     assert len(message["content"]) <= 2000
+
+
+def test_discord_is_asked_to_confirm_each_message(connection):
+    store(connection, job("1"))
+    judge(connection, "1")
+    fake = FakeDiscord()
+    notify.run(connection, WEBHOOK + "?thread_id=5", fake.client)
+    assert dict(fake.urls[0].params) == {"thread_id": "5", "wait": "true"}
+
+
+def test_escaped_fields_stay_within_the_message_limit():
+    match = {
+        "score": 100,
+        "title": "-" * 500,
+        "company": "[" * 500,
+        "location": "x" + "(" * 500,
+        "reason": "*" * 900,
+        "url": "https://example.com/" + "a" * (notify.MAX_URL_LENGTH - 20),
+    }
+    message = notify.format_match(match)
+    assert len(message) <= 2000
+    assert message.endswith(match["url"])
+    # No field may end in half an escape pair.
+    assert "\\…" not in message
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://ok.example/a_(b)[c]", "https://ok.example/a_%28b%29%5Bc%5D"),
+        ("https://ok.example/1 [Apply](https://bad.example)", None),
+        ("https://ok.example/\n2", None),
+        ("javascript:alert(1)", None),
+        ("https://ok.example/" + "a" * notify.MAX_URL_LENGTH, None),
+    ],
+    ids=["brackets", "disguised-link", "newline", "not-http", "too-long"],
+)
+def test_job_url_is_made_safe_or_left_out(connection, url, expected):
+    store(connection, job("1").model_copy(update={"url": url}))
+    judge(connection, "1")
+    fake = FakeDiscord()
+    send(connection, fake)
+    last = fake.messages[0]["content"].splitlines()[-1]
+    assert last == (expected or "(link left out: not a usable URL)")
 
 
 def test_rate_limit_is_waited_out(connection, waits):

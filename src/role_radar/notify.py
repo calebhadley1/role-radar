@@ -12,16 +12,31 @@ from role_radar.text import printable
 PAUSE_SECONDS = 1.0
 MAX_ATTEMPTS = 3
 MAX_WAIT_SECONDS = 60.0
+MAX_URL_LENGTH = 1000
 # Discord's flag for not expanding links into previews.
 SUPPRESS_EMBEDS = 4
 
 
 def _plain(text: str, limit: int) -> str:
-    """Flatten and shorten text from outside, and stop Discord reading it as formatting."""
-    text = printable(text)
+    """Make text from outside inert in Discord, at most `limit` characters long."""
+    # A zero-width space stops a bare link from being clickable.
+    text = printable(text).replace("://", ":\u200b//")
+    text = re.sub(r"([\\`*_~|>#\-\[\]()<])", r"\\\1", text)
     if len(text) > limit:
-        text = text[: limit - 1] + "…"
-    return re.sub(r"([\\`*_~|>#\-\[\]()<])", r"\\\1", text)
+        # Cut between characters, never between a backslash and what it escapes.
+        kept = re.match(r"(?:\\.|[^\\])*", text[: limit - 1]).group()
+        text = kept + "…"
+    return text
+
+
+def _link(url: str) -> str | None:
+    """The job's URL made safe to post, or None if it cannot be."""
+    if not (url.isprintable() and re.fullmatch(r"https?://\S+", url)):
+        return None
+    # Brackets would let a URL spell out a link that hides where it goes.
+    url = re.sub(r"[\[\]()]", lambda found: f"%{ord(found.group()):02X}", url)
+    # A shortened URL would lead somewhere else, so a long one is left out.
+    return url if len(url) <= MAX_URL_LENGTH else None
 
 
 def format_match(match: sqlite3.Row) -> str:
@@ -30,7 +45,7 @@ def format_match(match: sqlite3.Row) -> str:
     place = f" · {_plain(match['location'], 100)}" if match["location"] else ""
     lines.append(_plain(match["company"], 100) + place)
     lines.append(_plain(match["reason"], 500))
-    lines.append(printable(match["url"])[:500])
+    lines.append(_link(match["url"]) or "(link left out: not a usable URL)")
     return "\n".join(lines)
 
 
@@ -44,9 +59,11 @@ def _wait_seconds(response: httpx.Response) -> float:
 
 def _post(client: httpx.Client, webhook_url: str, content: str) -> None:
     """Send one message, waiting and retrying when Discord says to slow down."""
+    # Without wait=true, Discord can accept a message, fail to save it and report no error.
+    url = httpx.URL(webhook_url).copy_merge_params({"wait": "true"})
     for attempt in range(1, MAX_ATTEMPTS + 1):
         response = client.post(
-            webhook_url,
+            url,
             # Without this, an "@everyone" in a posting would ping the whole server.
             json={"content": content, "allowed_mentions": {"parse": []}, "flags": SUPPRESS_EMBEDS},
         )
