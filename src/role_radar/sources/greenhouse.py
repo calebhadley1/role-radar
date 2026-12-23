@@ -6,6 +6,7 @@ Reading jobs needs no authentication. One request returns all of a company's ope
 import html
 import re
 import time
+from datetime import datetime
 from html.parser import HTMLParser
 from typing import Any
 
@@ -95,6 +96,15 @@ def html_to_text(content: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+def _posting_date(text: str | None) -> str | None:
+    """The date in ISO format with its time zone, or None if it is missing or unreadable."""
+    try:
+        date = datetime.fromisoformat(text or "")
+    except ValueError:
+        return None
+    return date.isoformat() if date.tzinfo else None
+
+
 def parse_job(board: str, raw: dict[str, Any]) -> Job:
     job = Job(
         source="greenhouse",
@@ -105,7 +115,7 @@ def parse_job(board: str, raw: dict[str, Any]) -> Job:
         location=(raw.get("location") or {}).get("name"),
         url=raw["absolute_url"],
         description=html_to_text(raw["content"]),
-        posted_at=raw.get("first_published"),
+        posted_at=_posting_date(raw.get("first_published")),
         raw=raw,
     )
     if not job.title or not job.description:

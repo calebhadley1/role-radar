@@ -1,6 +1,7 @@
 """Tests run offline against a fake Discord webhook."""
 
 import json
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -99,6 +100,24 @@ def test_closed_and_outdated_verdicts_are_not_sent(connection):
     fake = FakeDiscord()
     send(connection, fake)
     assert fake.messages == []
+
+
+def two_ages(connection) -> None:
+    now = datetime.now(UTC)
+    for job_id, days in (("new", 6.9), ("old", 7.1)):
+        posted_at = (now - timedelta(days=days)).isoformat()
+        posted = job(job_id, job_id).model_copy(update={"posted_at": posted_at})
+        result = FetchResult(jobs=[posted], listed_ids={"new", "old"}, errors=[])
+        storage.save(connection, "greenhouse", "example", result)
+        judge(connection, job_id)
+
+
+def test_matches_past_the_age_limit_are_not_sent(connection, capsys):
+    two_ages(connection)
+    fake = FakeDiscord()
+    assert notify.run(connection, WEBHOOK, fake.client, max_posting_age_days=7) == 0
+    assert ["new" in message["content"] for message in fake.messages] == [True]
+    assert "1 skipped as too old" in capsys.readouterr().out
 
 
 def test_a_changed_posting_is_not_announced_again(connection):
@@ -276,15 +295,24 @@ def test_command_needs_an_https_webhook(tmp_path, monkeypatch, capsys, url):
     assert "secret-token" not in out
 
 
-def test_notify_command_reads_the_env_file(tmp_path, monkeypatch):
+def test_notify_command_reads_the_env_file_and_the_age_limit(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_text(f"DISCORD_WEBHOOK_URL={WEBHOOK}\n", encoding="utf-8")
+    (tmp_path / "criteria.yaml").write_text(
+        "titles: [data engineer]\nmax_posting_age_days: 7\n", encoding="utf-8"
+    )
     monkeypatch.setattr(cli.os, "environ", {})
     connection = storage.connect(tmp_path / "x.db")
-    store(connection, job("1"))
-    judge(connection, "1")
+    two_ages(connection)
     connection.close()
     fake = FakeDiscord()
     monkeypatch.setattr(cli.httpx, "Client", lambda **kwargs: fake.client)
-    assert cli.main(["notify", "--db", "x.db"]) == 0
+    assert cli.main(["notify", "--criteria", "criteria.yaml", "--db", "x.db"]) == 0
     assert len(fake.messages) == 1
+
+
+def test_notify_command_needs_the_criteria_file(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli.os, "environ", {"DISCORD_WEBHOOK_URL": WEBHOOK})
+    assert cli.main(["notify", "--criteria", "missing.yaml", "--db", "x.db"]) == 2
+    assert "missing.yaml not found" in capsys.readouterr().out

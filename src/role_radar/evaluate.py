@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -67,6 +68,8 @@ class Criteria(BaseModel):
     exclude: list[_Text] = []
     location: Location | None = None
     minimum_salary: int | None = None
+    # Checked in code when judging and announcing, and never sent to Claude.
+    max_posting_age_days: int | None = Field(default=None, ge=1)
 
     @field_validator("titles")
     @classmethod
@@ -99,6 +102,18 @@ def title_matches(title: str, wanted: list[str]) -> bool:
     """True if the title has every word of at least one wanted title, in any order."""
     words = _words(title)
     return any(_words(entry) <= words for entry in wanted)
+
+
+def recent(jobs: list[sqlite3.Row], max_age_days: int | None) -> list[sqlite3.Row]:
+    """Jobs posted within the limit. One without a posting date is aged from when first seen."""
+    if max_age_days is None:
+        return jobs
+    oldest = datetime.now(UTC) - timedelta(days=max_age_days)
+    return [
+        job
+        for job in jobs
+        if datetime.fromisoformat(job["posted_at"] or job["first_seen_at"]) >= oldest
+    ]
 
 
 def _stated(values: dict) -> dict:
@@ -140,20 +155,25 @@ def run(
     client: anthropic.Anthropic,
     limit: int | None = None,
 ) -> int:
-    """Judge open jobs that pass the title filter and have no verdict.
+    """Judge open jobs that pass the title and age filters and have no verdict.
 
     A job is judged again only if its posting changes. New criteria, a new model or new
     instructions leave saved verdicts alone. Each verdict is saved as it arrives. Returns
     the number of jobs that failed.
     """
-    system = INSTRUCTIONS + json.dumps(_stated(criteria.model_dump()), indent=2)
+    system = INSTRUCTIONS + json.dumps(
+        _stated(criteria.model_dump(exclude={"max_posting_age_days"})), indent=2
+    )
 
     pending = storage.unevaluated_jobs(connection)
-    jobs = [job for job in pending if title_matches(job["title"], criteria.titles)]
+    titled = [job for job in pending if title_matches(job["title"], criteria.titles)]
+    jobs = recent(titled, criteria.max_posting_age_days)
+    undated = sum(job["posted_at"] is None for job in titled)
     selected = jobs[:limit]
     print(
-        f"{len(selected)} to evaluate, {len(pending) - len(jobs)} skipped by title, "
-        f"{len(jobs) - len(selected)} left for later"
+        f"{len(selected)} to evaluate, {len(pending) - len(titled)} skipped by title, "
+        f"{len(titled) - len(jobs)} skipped as too old, "
+        f"{len(jobs) - len(selected)} left for later, {undated} without a posting date"
     )
 
     evaluated = matches = failures = in_a_row = 0
