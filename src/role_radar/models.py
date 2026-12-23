@@ -1,7 +1,8 @@
-"""The common shape every job source converts its postings into."""
+"""The shapes jobs take: `Job` as a source returns it, `StoredJob` as the store returns it."""
 
 import hashlib
 import json
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel
@@ -50,3 +51,28 @@ class FetchResult(BaseModel):
     listed_ids: set[str]
     errors: list[str]
     ids_complete: bool = True
+
+
+@dataclass(frozen=True)
+class StoredJob:
+    """The current state of one posting. Times are ISO format with a time zone."""
+
+    source: str
+    board: str
+    external_id: str
+    title: str
+    company: str
+    location: str | None
+    url: str
+    description: str
+    posted_at: str | None
+    content_hash: str
+    first_seen_at: str
+
+
+@dataclass(frozen=True)
+class Match(StoredJob):
+    """A stored job that fits the criteria, with its verdict."""
+
+    score: int
+    reason: str

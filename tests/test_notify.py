@@ -6,8 +6,9 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from role_radar import cli, notify, storage
-from role_radar.models import FetchResult, Job
+from role_radar import cli, notify
+from role_radar.models import FetchResult, Job, Match
+from role_radar.storage import Store
 
 WEBHOOK = "https://discord.example/api/webhooks/1/secret-token"
 
@@ -26,15 +27,15 @@ def job(job_id: str, title: str = "Data Engineer", description: str = "Python") 
     )
 
 
-def store(connection, *jobs: Job) -> None:
+def add(db, *jobs: Job) -> None:
     ids = {item.external_id for item in jobs}
     result = FetchResult(jobs=list(jobs), listed_ids=ids, errors=[])
-    storage.save(connection, "greenhouse", "example", result)
+    db.save_board("greenhouse", "example", result)
 
 
-def judge(connection, job_id: str, matched: bool = True, score: int = 80) -> None:
-    pending = {row["external_id"]: row for row in storage.unevaluated_jobs(connection)}
-    storage.save_evaluation(connection, pending[job_id], "model", matched, score, "Fits.")
+def judge(db, job_id: str, matched: bool = True, score: int = 80) -> None:
+    pending = {row.external_id: row for row in db.unevaluated_jobs()}
+    db.save_evaluation(pending[job_id], "model", matched, score, "Fits.")
 
 
 class FakeDiscord:
@@ -55,13 +56,6 @@ class FakeDiscord:
         return response
 
 
-@pytest.fixture
-def connection(tmp_path):
-    connection = storage.connect(tmp_path / "test.db")
-    yield connection
-    connection.close()
-
-
 @pytest.fixture(autouse=True)
 def waits(monkeypatch) -> list[float]:
     waits: list[float] = []
@@ -69,73 +63,73 @@ def waits(monkeypatch) -> list[float]:
     return waits
 
 
-def send(connection, fake: FakeDiscord) -> int:
-    return notify.run(connection, WEBHOOK, fake.client)
+def send(db, fake: FakeDiscord) -> int:
+    return notify.run(db, WEBHOOK, fake.client)
 
 
-def two_matches(connection) -> None:
-    store(connection, job("1", "First"), job("2", "Second"))
-    judge(connection, "1", score=90)
-    judge(connection, "2", score=60)
+def two_matches(db) -> None:
+    add(db, job("1", "First"), job("2", "Second"))
+    judge(db, "1", score=90)
+    judge(db, "2", score=60)
 
 
-def test_matches_are_sent_once_best_first(connection):
-    store(connection, job("1", "Low"), job("2", "High"), job("3", "No"))
-    judge(connection, "1", score=60)
-    judge(connection, "2", score=90)
-    judge(connection, "3", matched=False)
+def test_matches_are_sent_once_best_first(db):
+    add(db, job("1", "Low"), job("2", "High"), job("3", "No"))
+    judge(db, "1", score=60)
+    judge(db, "2", score=90)
+    judge(db, "3", matched=False)
     fake = FakeDiscord()
-    assert send(connection, fake) == 0
-    assert send(connection, fake) == 0
+    assert send(db, fake) == 0
+    assert send(db, fake) == 0
     first, second = (message["content"] for message in fake.messages)
     assert "High" in first and "Low" in second
     assert "Example Co · Remote\nFits.\nhttps://example.com/jobs/2" in first
 
 
-def test_closed_and_outdated_verdicts_are_not_sent(connection):
-    store(connection, job("1"), job("2"))
-    judge(connection, "1")
-    judge(connection, "2")
-    store(connection, job("2", description="Changed"))
+def test_closed_and_outdated_verdicts_are_not_sent(db):
+    add(db, job("1"), job("2"))
+    judge(db, "1")
+    judge(db, "2")
+    add(db, job("2", description="Changed"))
     fake = FakeDiscord()
-    send(connection, fake)
+    send(db, fake)
     assert fake.messages == []
 
 
-def two_ages(connection) -> None:
+def two_ages(db) -> None:
     now = datetime.now(UTC)
     for job_id, days in (("new", 6.9), ("old", 7.1)):
         posted_at = (now - timedelta(days=days)).isoformat()
         posted = job(job_id, job_id).model_copy(update={"posted_at": posted_at})
         result = FetchResult(jobs=[posted], listed_ids={"new", "old"}, errors=[])
-        storage.save(connection, "greenhouse", "example", result)
-        judge(connection, job_id)
+        db.save_board("greenhouse", "example", result)
+        judge(db, job_id)
 
 
-def test_matches_past_the_age_limit_are_not_sent(connection, capsys):
-    two_ages(connection)
+def test_matches_past_the_age_limit_are_not_sent(db, capsys):
+    two_ages(db)
     fake = FakeDiscord()
-    assert notify.run(connection, WEBHOOK, fake.client, max_posting_age_days=7) == 0
+    assert notify.run(db, WEBHOOK, fake.client, max_posting_age_days=7) == 0
     assert ["new" in message["content"] for message in fake.messages] == [True]
     assert "1 skipped as too old" in capsys.readouterr().out
 
 
-def test_a_changed_posting_is_not_announced_again(connection):
-    store(connection, job("1"))
-    judge(connection, "1")
+def test_a_changed_posting_is_not_announced_again(db):
+    add(db, job("1"))
+    judge(db, "1")
     fake = FakeDiscord()
-    send(connection, fake)
-    store(connection, job("1", description="Changed"))
-    judge(connection, "1")
-    send(connection, fake)
+    send(db, fake)
+    add(db, job("1", description="Changed"))
+    judge(db, "1")
+    send(db, fake)
     assert len(fake.messages) == 1
 
 
-def test_posting_text_cannot_ping_or_disguise_links(connection):
-    store(connection, job("1", "@everyone [Apply](https://bad.example)\nnow" + "x" * 3000))
-    judge(connection, "1")
+def test_posting_text_cannot_ping_or_disguise_links(db):
+    add(db, job("1", "@everyone [Apply](https://bad.example)\nnow" + "x" * 3000))
+    judge(db, "1")
     fake = FakeDiscord()
-    send(connection, fake)
+    send(db, fake)
     message = fake.messages[0]
     assert message["allowed_mentions"] == {"parse": []}
     assert message["flags"] == notify.SUPPRESS_EMBEDS
@@ -143,26 +137,33 @@ def test_posting_text_cannot_ping_or_disguise_links(connection):
     assert len(message["content"]) <= 2000
 
 
-def test_discord_is_asked_to_confirm_each_message(connection):
-    store(connection, job("1"))
-    judge(connection, "1")
+def test_discord_is_asked_to_confirm_each_message(db):
+    add(db, job("1"))
+    judge(db, "1")
     fake = FakeDiscord()
-    notify.run(connection, WEBHOOK + "?thread_id=5", fake.client)
+    notify.run(db, WEBHOOK + "?thread_id=5", fake.client)
     assert dict(fake.urls[0].params) == {"thread_id": "5", "wait": "true"}
 
 
 def test_escaped_fields_stay_within_the_message_limit():
-    match = {
-        "score": 100,
-        "title": "-" * 500,
-        "company": "[" * 500,
-        "location": "x" + "(" * 500,
-        "reason": "*" * 900,
-        "url": "https://example.com/" + "a" * (notify.MAX_URL_LENGTH - 20),
-    }
+    match = Match(
+        source="greenhouse",
+        board="example",
+        external_id="1",
+        title="-" * 500,
+        company="[" * 500,
+        location="x" + "(" * 500,
+        url="https://example.com/" + "a" * (notify.MAX_URL_LENGTH - 20),
+        description="",
+        posted_at=None,
+        content_hash="",
+        first_seen_at="",
+        score=100,
+        reason="*" * 900,
+    )
     message = notify.format_match(match)
     assert len(message) <= 2000
-    assert message.endswith(match["url"])
+    assert message.endswith(match.url)
     # No field may end in half an escape pair.
     assert "\\…" not in message
 
@@ -178,20 +179,20 @@ def test_escaped_fields_stay_within_the_message_limit():
     ],
     ids=["brackets", "disguised-link", "newline", "not-http", "too-long"],
 )
-def test_job_url_is_made_safe_or_left_out(connection, url, expected):
-    store(connection, job("1").model_copy(update={"url": url}))
-    judge(connection, "1")
+def test_job_url_is_made_safe_or_left_out(db, url, expected):
+    add(db, job("1").model_copy(update={"url": url}))
+    judge(db, "1")
     fake = FakeDiscord()
-    send(connection, fake)
+    send(db, fake)
     last = fake.messages[0]["content"].splitlines()[-1]
     assert last == (expected or "(link left out: not a usable URL)")
 
 
-def test_rate_limit_is_waited_out(connection, waits):
-    store(connection, job("1"))
-    judge(connection, "1")
+def test_rate_limit_is_waited_out(db, waits):
+    add(db, job("1"))
+    judge(db, "1")
     fake = FakeDiscord(httpx.Response(429, headers={"Retry-After": "2.5"}))
-    assert send(connection, fake) == 0
+    assert send(db, fake) == 0
     assert len(fake.messages) == 2
     assert waits == [2.5]
 
@@ -204,22 +205,22 @@ def test_rate_limit_is_waited_out(connection, waits):
     ],
     ids=["unauthorized", "deleted-webhook"],
 )
-def test_broken_webhook_stops_and_everything_is_retried(connection, capsys, failure):
-    two_matches(connection)
+def test_broken_webhook_stops_and_everything_is_retried(db, capsys, failure):
+    two_matches(db)
     fake = FakeDiscord(failure)
-    assert send(connection, fake) == 1
+    assert send(db, fake) == 1
     assert len(fake.messages) == 1
     out = capsys.readouterr().out
     assert "1 failed, 1 not tried" in out
     assert "secret-token" not in out
-    assert send(connection, FakeDiscord()) == 0
-    assert storage.unnotified_matches(connection) == []
+    assert send(db, FakeDiscord()) == 0
+    assert db.unnotified_matches() == []
 
 
-def test_persistent_rate_limit_stops_the_run(connection):
-    two_matches(connection)
+def test_persistent_rate_limit_stops_the_run(db):
+    two_matches(db)
     fake = FakeDiscord(*[httpx.Response(429) for _ in range(notify.MAX_ATTEMPTS)])
-    assert send(connection, fake) == 1
+    assert send(db, fake) == 1
     assert len(fake.messages) == notify.MAX_ATTEMPTS
 
 
@@ -232,20 +233,20 @@ def test_persistent_rate_limit_stops_the_run(connection):
     ],
     ids=["server-error", "network", "connect-timeout"],
 )
-def test_brief_outage_is_retried(connection, waits, failure):
-    store(connection, job("1"))
-    judge(connection, "1")
+def test_brief_outage_is_retried(db, waits, failure):
+    add(db, job("1"))
+    judge(db, "1")
     fake = FakeDiscord(failure)
-    assert send(connection, fake) == 0
+    assert send(db, fake) == 0
     assert len(fake.messages) == 2
     assert waits == [2]
 
 
-def test_unreachable_discord_stops_the_run(connection, capsys):
-    two_matches(connection)
+def test_unreachable_discord_stops_the_run(db, capsys):
+    two_matches(db)
     error = httpx.ConnectError(f"cannot reach {WEBHOOK}")
     fake = FakeDiscord(*[error] * notify.MAX_ATTEMPTS)
-    assert send(connection, fake) == 1
+    assert send(db, fake) == 1
     assert len(fake.messages) == notify.MAX_ATTEMPTS
     out = capsys.readouterr().out
     assert "1 failed, 1 not tried" in out
@@ -261,28 +262,28 @@ def test_unreachable_discord_stops_the_run(connection, capsys):
     ],
     ids=["forbidden", "server-error", "no-answer"],
 )
-def test_one_failing_message_does_not_block_the_rest(connection, make_failure, attempts):
-    two_matches(connection)
+def test_one_failing_message_does_not_block_the_rest(db, make_failure, attempts):
+    two_matches(db)
     fake = FakeDiscord(*[make_failure() for _ in range(attempts)])
-    assert send(connection, fake) == 1
-    assert [row["external_id"] for row in storage.unnotified_matches(connection)] == ["1"]
+    assert send(db, fake) == 1
+    assert [row.external_id for row in db.unnotified_matches()] == ["1"]
 
 
-def test_failures_in_a_row_stop_the_run(connection, capsys):
+def test_failures_in_a_row_stop_the_run(db, capsys):
     count = notify.MAX_CONSECUTIVE_FAILURES + 1
-    store(connection, *[job(str(number)) for number in range(count)])
+    add(db, *[job(str(number)) for number in range(count)])
     for number in range(count):
-        judge(connection, str(number))
+        judge(db, str(number))
     fake = FakeDiscord(*[httpx.Response(403) for _ in range(count)])
-    assert send(connection, fake) == notify.MAX_CONSECUTIVE_FAILURES
+    assert send(db, fake) == notify.MAX_CONSECUTIVE_FAILURES
     assert len(fake.messages) == notify.MAX_CONSECUTIVE_FAILURES
     assert "1 not tried" in capsys.readouterr().out
 
 
-def test_rejected_message_does_not_stop_the_rest(connection):
-    two_matches(connection)
-    assert send(connection, FakeDiscord(httpx.Response(400))) == 1
-    assert [row["external_id"] for row in storage.unnotified_matches(connection)] == ["1"]
+def test_rejected_message_does_not_stop_the_rest(db):
+    two_matches(db)
+    assert send(db, FakeDiscord(httpx.Response(400))) == 1
+    assert [row.external_id for row in db.unnotified_matches()] == ["1"]
 
 
 @pytest.mark.parametrize("url", [None, "", "http://discord.example/hook", "secret-token"])
@@ -302,9 +303,8 @@ def test_notify_command_reads_the_env_file_and_the_age_limit(tmp_path, monkeypat
         "titles: [data engineer]\nmax_posting_age_days: 7\n", encoding="utf-8"
     )
     monkeypatch.setattr(cli.os, "environ", {})
-    connection = storage.connect(tmp_path / "x.db")
-    two_ages(connection)
-    connection.close()
+    with Store(tmp_path / "x.db") as db:
+        two_ages(db)
     fake = FakeDiscord()
     monkeypatch.setattr(cli.httpx, "Client", lambda **kwargs: fake.client)
     assert cli.main(["notify", "--criteria", "criteria.yaml", "--db", "x.db"]) == 0

@@ -9,7 +9,8 @@ import anthropic
 import httpx
 from dotenv import dotenv_values
 
-from role_radar import evaluate, ingest, notify, storage
+from role_radar import evaluate, ingest, notify
+from role_radar.storage import Store
 
 
 def _positive(text: str) -> int:
@@ -39,12 +40,11 @@ def _ingest(args: argparse.Namespace) -> int:
         print(f"{args.companies} lists no companies.")
         return 2
 
-    connection = storage.connect(args.db)
-    try:
-        with httpx.Client(timeout=60, headers={"User-Agent": "role-radar"}) as client:
-            failures = ingest.run(connection, companies, client)
-    finally:
-        connection.close()
+    with (
+        Store(args.db) as store,
+        httpx.Client(timeout=60, headers={"User-Agent": "role-radar"}) as client,
+    ):
+        failures = ingest.run(store, companies, client)
     return 1 if failures else 0
 
 
@@ -65,12 +65,11 @@ def _evaluate(args: argparse.Namespace) -> int:
         return 2
 
     _load_env_file()
-    connection = storage.connect(args.db)
-    try:
-        with anthropic.Anthropic() as client:
-            failures = evaluate.run(connection, criteria, client, args.limit)
-    finally:
-        connection.close()
+    with (
+        Store(args.db) as store,
+        anthropic.Anthropic() as client,
+    ):
+        failures = evaluate.run(store, criteria, client, args.limit)
     return 1 if failures else 0
 
 
@@ -84,12 +83,11 @@ def _notify(args: argparse.Namespace) -> int:
     if criteria is None:
         return 2
 
-    connection = storage.connect(args.db)
-    try:
-        with httpx.Client(timeout=60, headers={"User-Agent": "role-radar"}) as client:
-            failures = notify.run(connection, webhook_url, client, criteria.max_posting_age_days)
-    finally:
-        connection.close()
+    with (
+        Store(args.db) as store,
+        httpx.Client(timeout=60, headers={"User-Agent": "role-radar"}) as client,
+    ):
+        failures = notify.run(store, webhook_url, client, criteria.max_posting_age_days)
     return 1 if failures else 0
 
 

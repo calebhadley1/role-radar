@@ -1,6 +1,5 @@
 """Fetch every configured board and store the results."""
 
-import sqlite3
 import time
 from pathlib import Path
 from typing import Annotated
@@ -8,9 +7,9 @@ from typing import Annotated
 import httpx
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from role_radar import storage
 from role_radar.config import load_config
 from role_radar.sources import SOURCES
+from role_radar.storage import StorageError, Store
 from role_radar.text import printable
 
 PAUSE_SECONDS = 1.0
@@ -34,7 +33,7 @@ def load_companies(path: Path) -> list[tuple[str, str]]:
 
 
 def run(
-    connection: sqlite3.Connection,
+    store: Store,
     companies: list[tuple[str, str]],
     client: httpx.Client,
     pause: float = PAUSE_SECONDS,
@@ -62,8 +61,8 @@ def run(
             failures += 1
             continue
         try:
-            counts = storage.save(connection, source, board, result)
-        except (sqlite3.Error, ValueError) as error:
+            counts = store.save_board(source, board, result)
+        except (StorageError, ValueError) as error:
             print(f"{source}/{board}: FAILED: could not store: {error}")
             failures += 1
             continue

@@ -2,7 +2,6 @@
 
 import json
 import re
-import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
@@ -10,8 +9,9 @@ from typing import Annotated
 import anthropic
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
-from role_radar import storage
 from role_radar.config import load_config
+from role_radar.models import StoredJob
+from role_radar.storage import Store
 from role_radar.text import printable
 
 MODEL = "claude-haiku-5-5"
@@ -101,15 +101,13 @@ def title_matches(title: str, wanted: list[str]) -> bool:
     return any(_words(entry) <= words for entry in wanted)
 
 
-def recent(jobs: list[sqlite3.Row], max_age_days: int | None) -> list[sqlite3.Row]:
+def recent[J: StoredJob](jobs: list[J], max_age_days: int | None) -> list[J]:
     """Jobs posted within the limit. One without a posting date is aged from when first seen."""
     if max_age_days is None:
         return jobs
     oldest = datetime.now(UTC) - timedelta(days=max_age_days)
     return [
-        job
-        for job in jobs
-        if datetime.fromisoformat(job["posted_at"] or job["first_seen_at"]) >= oldest
+        job for job in jobs if datetime.fromisoformat(job.posted_at or job.first_seen_at) >= oldest
     ]
 
 
@@ -131,8 +129,8 @@ def _rejects_posting(error: anthropic.AnthropicError) -> bool:
     )
 
 
-def _judge(client: anthropic.Anthropic, system: str, job: sqlite3.Row) -> Verdict:
-    posting = {key: job[key] for key in ("title", "company", "location", "description")}
+def _judge(client: anthropic.Anthropic, system: str, job: StoredJob) -> Verdict:
+    posting = {key: getattr(job, key) for key in ("title", "company", "location", "description")}
     response = client.messages.parse(
         model=MODEL,
         max_tokens=MAX_TOKENS,
@@ -147,7 +145,7 @@ def _judge(client: anthropic.Anthropic, system: str, job: sqlite3.Row) -> Verdic
 
 
 def run(
-    connection: sqlite3.Connection,
+    store: Store,
     criteria: Criteria,
     client: anthropic.Anthropic,
     limit: int | None = None,
@@ -162,10 +160,10 @@ def run(
         _stated(criteria.model_dump(exclude={"max_posting_age_days"})), indent=2
     )
 
-    pending = storage.unevaluated_jobs(connection)
-    titled = [job for job in pending if title_matches(job["title"], criteria.titles)]
+    pending = store.unevaluated_jobs()
+    titled = [job for job in pending if title_matches(job.title, criteria.titles)]
     jobs = recent(titled, criteria.max_posting_age_days)
-    undated = sum(job["posted_at"] is None for job in titled)
+    undated = sum(job.posted_at is None for job in titled)
     selected = jobs[:limit]
     print(
         f"{len(selected)} to evaluate, {len(pending) - len(titled)} skipped by title, "
@@ -175,7 +173,7 @@ def run(
 
     evaluated = matches = failures = in_a_row = 0
     for job in selected:
-        name = f"{job['source']}/{job['board']} job {printable(job['external_id'])}"
+        name = f"{job.source}/{job.board} job {printable(job.external_id)}"
         try:
             verdict = _judge(client, system, job)
         except TypeError as error:
@@ -206,15 +204,13 @@ def run(
                 break
             continue
         in_a_row = 0
-        storage.save_evaluation(
-            connection, job, MODEL, verdict.match, verdict.score, verdict.reason
-        )
+        store.save_evaluation(job, MODEL, verdict.match, verdict.score, verdict.reason)
         evaluated += 1
         if verdict.match:
             matches += 1
             print(
-                f"MATCH {verdict.score}: {printable(job['title'])} "
-                f"({printable(job['company'])}) {printable(job['url'])}\n"
+                f"MATCH {verdict.score}: {printable(job.title)} "
+                f"({printable(job.company)}) {printable(job.url)}\n"
                 f"  {printable(verdict.reason)}"
             )
     print(f"{evaluated} evaluated, {matches} matched, {failures} failed")

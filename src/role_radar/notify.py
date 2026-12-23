@@ -1,13 +1,13 @@
 """Post matches that have not been announced yet to a Discord webhook."""
 
 import re
-import sqlite3
 import time
 
 import httpx
 
-from role_radar import storage
 from role_radar.evaluate import recent
+from role_radar.models import Match
+from role_radar.storage import Store
 from role_radar.text import printable
 
 PAUSE_SECONDS = 1.0
@@ -46,13 +46,13 @@ def _link(url: str) -> str | None:
     return url if len(url) <= MAX_URL_LENGTH else None
 
 
-def format_match(match: sqlite3.Row) -> str:
+def format_match(match: Match) -> str:
     """One match as a message. The limits keep it under Discord's 2000 characters."""
-    lines = [f"**{match['score']}** · {_plain(match['title'], 200)}"]
-    place = f" · {_plain(match['location'], 100)}" if match["location"] else ""
-    lines.append(_plain(match["company"], 100) + place)
-    lines.append(_plain(match["reason"], 500))
-    lines.append(_link(match["url"]) or "(link left out: not a usable URL)")
+    lines = [f"**{match.score}** · {_plain(match.title, 200)}"]
+    place = f" · {_plain(match.location, 100)}" if match.location else ""
+    lines.append(_plain(match.company, 100) + place)
+    lines.append(_plain(match.reason, 500))
+    lines.append(_link(match.url) or "(link left out: not a usable URL)")
     return "\n".join(lines)
 
 
@@ -88,7 +88,7 @@ def _post(client: httpx.Client, webhook_url: str, content: str) -> None:
 
 
 def run(
-    connection: sqlite3.Connection,
+    store: Store,
     webhook_url: str,
     client: httpx.Client,
     max_posting_age_days: int | None = None,
@@ -101,13 +101,13 @@ def run(
     Returns the number that failed.
     Errors are reported without their text, which would include the secret webhook URL.
     """
-    unsent = storage.unnotified_matches(connection)
+    unsent = store.unnotified_matches()
     matches = recent(unsent, max_posting_age_days)
     sent = failures = in_a_row = 0
     for index, match in enumerate(matches):
         if index:
             time.sleep(pause)
-        name = f"{match['source']}/{match['board']} job {printable(match['external_id'])}"
+        name = f"{match.source}/{match.board} job {printable(match.external_id)}"
         try:
             _post(client, webhook_url, format_match(match))
         except httpx.HTTPStatusError as error:
@@ -127,7 +127,7 @@ def run(
             failures += 1
             in_a_row += 1
         else:
-            storage.record_notification(connection, match)
+            store.record_notification(match)
             sent += 1
             in_a_row = 0
         if in_a_row == MAX_CONSECUTIVE_FAILURES:
