@@ -10,7 +10,7 @@ from role_radar.config import load_config
 from role_radar.failures import ItemFailed
 from role_radar.ingest import Ingestor
 from role_radar.models.companies import Companies
-from role_radar.sources import SOURCES, greenhouse
+from role_radar.sources import SOURCES, boards, greenhouse, html
 from role_radar.storage import Counts, StorageError
 
 
@@ -197,14 +197,14 @@ def test_exit_status_reports_board_failures(tmp_path, monkeypatch, status, code)
 
 
 def test_parser_assertion_skips_only_that_posting(monkeypatch):
-    feed = greenhouse._TextExtractor.feed
+    feed = html._TextExtractor.feed
 
     def failing_feed(parser, data):
         if "<![x" in data:
             raise AssertionError("unknown status keyword")
         feed(parser, data)
 
-    monkeypatch.setattr(greenhouse._TextExtractor, "feed", failing_feed)
+    monkeypatch.setattr(html._TextExtractor, "feed", failing_feed)
     result = fetch("example", client_returning([posting(1, content="<![x"), posting(2)]))
     assert [job.external_id for job in result.jobs] == ["2"]
     assert result.listed_ids == {"1", "2"}
@@ -225,14 +225,14 @@ def test_missing_content_keeps_the_stored_description(db, connection, missing):
 
 def test_script_and_style_text_is_dropped():
     content = "<style>p {}</style><p>Visible</p><script>hidden()</script>After"
-    assert greenhouse.html_to_text(content) == "Visible\nAfter"
+    assert html.html_to_text(content) == "Visible\nAfter"
 
 
 @pytest.mark.parametrize("failure", [429, 500, httpx.ConnectError("down")])
-@pytest.mark.parametrize("failed_attempts", [1, greenhouse.ATTEMPTS])
+@pytest.mark.parametrize("failed_attempts", [1, boards.ATTEMPTS])
 def test_transient_failures_are_retried(monkeypatch, failure, failed_attempts):
     pauses: list[float] = []
-    monkeypatch.setattr(greenhouse.time, "sleep", pauses.append)
+    monkeypatch.setattr(boards.time, "sleep", pauses.append)
     calls = []
 
     def handler(request):
@@ -244,10 +244,10 @@ def test_transient_failures_are_retried(monkeypatch, failure, failed_attempts):
         return httpx.Response(failure)
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    if failed_attempts == greenhouse.ATTEMPTS:
+    if failed_attempts == boards.ATTEMPTS:
         with pytest.raises(ItemFailed):
             fetch("example", client)
-        assert len(calls) == greenhouse.ATTEMPTS
+        assert len(calls) == boards.ATTEMPTS
         assert pauses == [2, 4]
     else:
         assert fetch("example", client).jobs == []
@@ -257,7 +257,7 @@ def test_transient_failures_are_retried(monkeypatch, failure, failed_attempts):
 
 def test_client_error_is_not_retried(monkeypatch):
     pauses: list[float] = []
-    monkeypatch.setattr(greenhouse.time, "sleep", pauses.append)
+    monkeypatch.setattr(boards.time, "sleep", pauses.append)
     with pytest.raises(ItemFailed, match="404"):
         fetch("example", client_returning([], 404))
     assert pauses == []
