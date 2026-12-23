@@ -18,43 +18,65 @@ BOARD_NAME = re.compile(r"[A-Za-z0-9_-]+")
 ATTEMPTS = 3
 BLOCK_TAGS = {"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr"}
 HIDDEN_TAGS = {"script", "style"}
-HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.IGNORECASE)
-# Elements that never have an end tag, so they cannot hide what follows.
+# Whole property names only, so "backface-visibility: hidden" does not count.
+HIDDEN_STYLE = re.compile(
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.IGNORECASE
+)
+# Elements that never have an end tag, so they are never left open.
 VOID_TAGS = {"area", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
+# A start tag also ends an open element whose end tag was left out: the tags it ends, and the
+# containers it does not reach past.
+IMPLIED_END = {
+    "li": ({"li"}, {"ul", "ol"}),
+    "dt": ({"dt", "dd"}, {"dl"}),
+    "dd": ({"dt", "dd"}, {"dl"}),
+    "tr": ({"tr"}, {"table"}),
+    "td": ({"td", "th"}, {"tr", "table"}),
+    "th": ({"td", "th"}, {"tr", "table"}),
+}
+ENDS_PARAGRAPH = {"p", "div", "ul", "ol", "li", "table", "h1", "h2", "h3", "h4", "h5", "h6", "hr"}
 
 
 class _TextExtractor(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.parts: list[str] = []
-        # The outermost hidden element still open, and how many of its tag are open inside it.
-        self.hidden_tag: str | None = None
-        self.depth = 0
+        # Open elements, outermost first, each with whether it hides its content.
+        self.open: list[tuple[str, bool]] = []
+
+    def _close(self, tags: set[str], stop: set[str] = frozenset()) -> None:
+        """Close the innermost open element in `tags`, along with everything inside it."""
+        for index in range(len(self.open) - 1, -1, -1):
+            tag = self.open[index][0]
+            if tag in tags:
+                del self.open[index:]
+                return
+            if tag in stop:
+                return
 
     def handle_starttag(self, tag: str, attrs: list) -> None:
-        if self.hidden_tag is None and tag not in VOID_TAGS:
+        if tag in ENDS_PARAGRAPH:
+            self._close({"p"})
+        if tag in IMPLIED_END:
+            self._close(*IMPLIED_END[tag])
+        if tag not in VOID_TAGS:
             values = dict(attrs)
-            if (
+            hides = (
                 tag in HIDDEN_TAGS
                 or "hidden" in values
-                or HIDDEN_STYLE.search(values.get("style") or "")
-            ):
-                self.hidden_tag = tag
-        if tag == self.hidden_tag:
-            self.depth += 1
+                or bool(HIDDEN_STYLE.search(values.get("style") or ""))
+            )
+            self.open.append((tag, hides))
         if tag in BLOCK_TAGS:
             self.parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == self.hidden_tag:
-            self.depth -= 1
-            if not self.depth:
-                self.hidden_tag = None
+        self._close({tag})
         if tag in BLOCK_TAGS:
             self.parts.append("\n")
 
     def handle_data(self, data: str) -> None:
-        if self.hidden_tag is None:
+        if not any(hides for _, hides in self.open):
             self.parts.append(data)
 
 

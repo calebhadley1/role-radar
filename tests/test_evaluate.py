@@ -52,8 +52,8 @@ def answer(text: str | None = None, stop_reason: str = "end_turn", **verdict) ->
     )
 
 
-def error(status: int) -> httpx2.Response:
-    body = {"type": "error", "error": {"type": "api_error", "message": "nope"}}
+def error(status: int, message: str = "nope") -> httpx2.Response:
+    body = {"type": "error", "error": {"type": "api_error", "message": message}}
     return httpx2.Response(status, json=body)
 
 
@@ -321,3 +321,77 @@ def test_env_file_fills_only_unset_values(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.os, "environ", {"RR_SET": "shell"})
     cli._load_env_file()
     assert cli.os.environ == {"RR_SET": "shell", "RR_NEW": "file"}
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("<ul><li hidden>x<li>Java</ul><p>Onsite</p>", "Java\nOnsite"),
+        ("<p hidden>x<p>Visible</p>", "Visible"),
+        ("<p hidden>x<ul><li>Visible</li></ul>", "Visible"),
+        ("<div><span hidden>x</div><p>After</p>", "After"),
+        ("<table><tr><td hidden>x<td>Cell</tr></table>", "Cell"),
+        ("<ul><li hidden>a<ul><li>b</li></ul>c</li><li>d</li></ul>", "d"),
+    ],
+    ids=["list-item", "paragraph", "block-after-p", "parent-closes", "cell", "nested-list"],
+)
+def test_unclosed_hidden_tag_does_not_drop_the_rest(content, expected):
+    assert greenhouse.html_to_text(content) == expected
+
+
+@pytest.mark.parametrize("style", ["backface-visibility: hidden", "-x-display: none"])
+def test_lookalike_style_does_not_hide_text(style):
+    assert greenhouse.html_to_text(f'<div style="{style}">Visible</div>') == "Visible"
+
+
+def test_unrestricted_location_and_empty_lists_are_not_sent(connection):
+    store(connection, job("1"))
+    fake = FakeClaude()
+    criteria = evaluate.Criteria(titles=["data engineer"], location={"cities": ["Boston"]})
+    evaluate.run(connection, criteria, fake.client)
+    sent = json.loads(fake.requests[0]["system"].split("Criteria:\n")[1])
+    assert sent == {"titles": ["data engineer"], "location": {"cities": ["Boston"]}}
+
+
+@pytest.mark.parametrize("status", [400, 413])
+def test_rejected_postings_do_not_stop_the_run(connection, status):
+    store(connection, *[job(str(n)) for n in range(8)])
+    fake = FakeClaude(*[error(status) for _ in range(7)])
+    assert evaluate.run(connection, CRITERIA, fake.client) == 7
+    assert len(fake.requests) == 8
+
+
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (402, "nope"),
+        (400, "Your credit balance is too low to access the Anthropic API."),
+        (400, "You have reached your specified API usage limits."),
+        (429, "nope"),
+        (529, "nope"),
+    ],
+    ids=["billing", "credit-balance", "spend-limit", "rate-limit", "overloaded"],
+)
+def test_account_and_server_errors_stop_the_run(connection, status, message):
+    store(connection, *[job(str(n)) for n in range(8)])
+    fake = FakeClaude(*[error(status, message) for _ in range(8)])
+    assert evaluate.run(connection, CRITERIA, fake.client) == evaluate.MAX_CONSECUTIVE_FAILURES
+
+
+@pytest.mark.parametrize("limit", ["0", "-1"])
+def test_limit_below_one_is_rejected(limit, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["evaluate", "--limit", limit])
+    assert "must be 1 or more" in capsys.readouterr().err
+
+
+def test_limited_run_judges_the_newest_job(connection):
+    store(connection, job("1"), job("2"), job("3"))
+    with connection:
+        for job_id, day in (("1", "01"), ("2", "03"), ("3", "02")):
+            connection.execute(
+                "UPDATE jobs SET first_seen_at = ? WHERE external_id = ?",
+                (f"2026-01-{day}", job_id),
+            )
+    evaluate.run(connection, CRITERIA, FakeClaude().client, limit=1)
+    assert [row[0] for row in verdicts(connection)] == ["2"]

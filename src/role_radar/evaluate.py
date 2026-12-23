@@ -53,7 +53,7 @@ _Text = Annotated[str, Field(min_length=1), AfterValidator(_not_placeholder)]
 class Location(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    remote: bool = False
+    remote: bool | None = None
     cities: list[_Text] = []
 
 
@@ -104,6 +104,21 @@ def _printable(text: str) -> str:
     return " ".join("".join(c if c.isprintable() else " " for c in text).split())
 
 
+def _stated(values: dict) -> dict:
+    """Drop unset values and empty lists, which place no restriction."""
+    nested = {k: _stated(v) if isinstance(v, dict) else v for k, v in values.items()}
+    return {k: v for k, v in nested.items() if v not in (None, [], {})}
+
+
+def _rejects_posting(error: anthropic.AnthropicError) -> bool:
+    """True if the API refused this one request, rather than being unable to serve any."""
+    if not isinstance(error, anthropic.APIStatusError) or error.status_code not in (400, 413):
+        return False
+    # An empty credit balance or a reached spend limit is also a 400.
+    message = str(error).lower()
+    return not any(text in message for text in ("credit balance", "usage limits"))
+
+
 def _judge(client: anthropic.Anthropic, system: str, job: sqlite3.Row) -> Verdict:
     posting = {key: job[key] for key in ("title", "company", "location", "description")}
     response = client.messages.parse(
@@ -131,7 +146,7 @@ def run(
     instructions leave saved verdicts alone. Each verdict is saved as it arrives. Returns
     the number of jobs that failed.
     """
-    system = INSTRUCTIONS + json.dumps(criteria.model_dump(exclude_none=True), indent=2)
+    system = INSTRUCTIONS + json.dumps(_stated(criteria.model_dump()), indent=2)
 
     pending = storage.unevaluated_jobs(connection)
     jobs = [job for job in pending if title_matches(job["title"], criteria.titles)]
@@ -168,7 +183,7 @@ def run(
         except anthropic.AnthropicError as error:
             print(f"{name}: FAILED: {_printable(str(error))}")
             failures += 1
-            in_a_row += 1
+            in_a_row = 0 if _rejects_posting(error) else in_a_row + 1
             if in_a_row == MAX_CONSECUTIVE_FAILURES:
                 print(f"STOPPED: {in_a_row} API errors in a row")
                 break
