@@ -1,5 +1,6 @@
 """Fixtures shared by the tests."""
 
+import logging
 import sqlite3
 
 import pytest
@@ -19,3 +20,10 @@ def connection(db, tmp_path):
     connection = sqlite3.connect(tmp_path / "test.db")
     yield connection
     connection.close()
+
+
+@pytest.fixture
+def log(caplog):
+    """Returns what has been logged so far, as the console would show it."""
+    caplog.set_level(logging.INFO, "role_radar")
+    return lambda: "\n".join(caplog.messages)

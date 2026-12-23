@@ -1,22 +1,21 @@
-"""Command line entry point."""
+"""Command line entry point: reads arguments and settings, and reports failure as exit status."""
 
 import argparse
+import logging
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
-import anthropic
-import httpx
 from dotenv import dotenv_values
 
-from role_radar.claude import ClaudeJudge
-from role_radar.criteria import Criteria, load_criteria
-from role_radar.discord import DiscordChannel
-from role_radar.evaluate import Evaluator
-from role_radar.ingest import Ingestor, load_companies
-from role_radar.notify import Notifier
-from role_radar.sources import SOURCES
-from role_radar.storage import Store
+from role_radar import app
+from role_radar.criteria import load_criteria
+from role_radar.ingest import load_companies
+
+
+class UsageError(Exception):
+    """The command cannot start until the user fixes something."""
 
 
 def _positive(text: str) -> int:
@@ -33,70 +32,43 @@ def _load_env_file() -> None:
             os.environ.setdefault(name, value)
 
 
+def _read[Config](load: Callable[[Path], Config], path: Path, template: str) -> Config:
+    try:
+        return load(path)
+    except FileNotFoundError as error:
+        raise UsageError(f"{path} not found. Copy {template} there and edit it.") from error
+    except ValueError as error:
+        raise UsageError(str(error)) from error
+
+
 def _ingest(args: argparse.Namespace) -> int:
-    try:
-        companies = load_companies(args.companies)
-    except FileNotFoundError:
-        print(f"{args.companies} not found. Copy companies.example.yaml there and edit it.")
-        return 2
-    except ValueError as error:
-        print(error)
-        return 2
-    if not companies:
-        print(f"{args.companies} lists no companies.")
-        return 2
-
-    with (
-        Store(args.db) as store,
-        httpx.Client(timeout=60, headers={"User-Agent": "role-radar"}) as client,
-    ):
-        sources = {name: source(client) for name, source in SOURCES.items()}
-        failures = Ingestor(store, sources).run(companies)
-    return 1 if failures else 0
-
-
-def _load_criteria(path: Path) -> Criteria | None:
-    """The criteria, or None after printing what is wrong with the file."""
-    try:
-        return load_criteria(path)
-    except FileNotFoundError:
-        print(f"{path} not found. Copy criteria.example.yaml there and edit it.")
-    except ValueError as error:
-        print(error)
-    return None
+    companies = _read(load_companies, args.companies, "companies.example.yaml")
+    return app.ingest(args.db, companies).failed
 
 
 def _evaluate(args: argparse.Namespace) -> int:
-    criteria = _load_criteria(args.criteria)
-    if criteria is None:
-        return 2
-
+    criteria = _read(load_criteria, args.criteria, "criteria.example.yaml")
     _load_env_file()
-    with (
-        Store(args.db) as store,
-        anthropic.Anthropic() as client,
-    ):
-        failures = Evaluator(store, ClaudeJudge(client, criteria), criteria).run(args.limit)
-    return 1 if failures else 0
+    return app.evaluate(args.db, criteria, args.limit).failed
 
 
 def _notify(args: argparse.Namespace) -> int:
     _load_env_file()
     webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
     if not webhook_url.startswith("https://"):
-        print("Set DISCORD_WEBHOOK_URL in .env to your channel's https:// webhook URL.")
-        return 2
-    criteria = _load_criteria(args.criteria)
-    if criteria is None:
-        return 2
+        raise UsageError("Set DISCORD_WEBHOOK_URL in .env to your channel's https:// webhook URL.")
+    criteria = _read(load_criteria, args.criteria, "criteria.example.yaml")
+    return app.notify(args.db, criteria, webhook_url).failed
 
-    with (
-        Store(args.db) as store,
-        httpx.Client(timeout=60, headers={"User-Agent": "role-radar"}) as client,
-    ):
-        channel = DiscordChannel(client, webhook_url)
-        failures = Notifier(store, channel, criteria.max_posting_age_days).run()
-    return 1 if failures else 0
+
+def _log_to_console() -> None:
+    # A posting can hold characters the console cannot show; that must not end an unattended run.
+    # There is no stdout without a console, as under pythonw.
+    if sys.stdout is not None:
+        sys.stdout.reconfigure(errors="replace")
+    logger = logging.getLogger("role_radar")
+    logger.setLevel(logging.INFO)
+    logger.handlers = [logging.StreamHandler(sys.stdout)]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -120,11 +92,13 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--db", type=Path, default=Path("data/role_radar.db"))
     args = parser.parse_args(argv)
 
-    # A posting can hold characters the console cannot show; that must not end an unattended run.
-    # There is no stdout without a console, as under pythonw.
-    if sys.stdout is not None:
-        sys.stdout.reconfigure(errors="replace")
-    return args.handler(args)
+    _log_to_console()
+    try:
+        failed = args.handler(args)
+    except UsageError as error:
+        print(error)
+        return 2
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

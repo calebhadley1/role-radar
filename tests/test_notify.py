@@ -1,15 +1,17 @@
 """Tests run offline against a fake Discord webhook."""
 
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 
-from role_radar import cli, discord
+from role_radar import app, cli, discord
+from role_radar.criteria import Criteria
 from role_radar.failures import MAX_CONSECUTIVE_FAILURES
 from role_radar.models import FetchResult, Job, Match
-from role_radar.notify import Notifier
+from role_radar.notify import Notifier, NotifySummary
 from role_radar.storage import Store
 
 WEBHOOK = "https://discord.example/api/webhooks/1/secret-token"
@@ -66,7 +68,7 @@ def waits(monkeypatch) -> list[float]:
 
 
 def send(db, fake: FakeDiscord, webhook_url: str = WEBHOOK, max_age: int | None = None) -> int:
-    return Notifier(db, discord.DiscordChannel(fake.client, webhook_url), max_age).run()
+    return Notifier(db, discord.DiscordChannel(fake.client, webhook_url), max_age).run().failed
 
 
 def two_matches(db) -> None:
@@ -108,12 +110,12 @@ def two_ages(db) -> None:
         judge(db, job_id)
 
 
-def test_matches_past_the_age_limit_are_not_sent(db, capsys):
+def test_matches_past_the_age_limit_are_not_sent(db, log):
     two_ages(db)
     fake = FakeDiscord()
     assert send(db, fake, max_age=7) == 0
     assert ["new" in message["content"] for message in fake.messages] == [True]
-    assert "1 skipped as too old" in capsys.readouterr().out
+    assert "1 skipped as too old" in log()
 
 
 def test_a_changed_posting_is_not_announced_again(db):
@@ -207,12 +209,12 @@ def test_rate_limit_is_waited_out(db, waits):
     ],
     ids=["unauthorized", "deleted-webhook"],
 )
-def test_broken_webhook_stops_and_everything_is_retried(db, capsys, failure):
+def test_broken_webhook_stops_and_everything_is_retried(db, log, failure):
     two_matches(db)
     fake = FakeDiscord(failure)
     assert send(db, fake) == 1
     assert len(fake.messages) == 1
-    out = capsys.readouterr().out
+    out = log()
     assert "1 failed, 1 not tried" in out
     assert "secret-token" not in out
     assert send(db, FakeDiscord()) == 0
@@ -244,13 +246,13 @@ def test_brief_outage_is_retried(db, waits, failure):
     assert waits == [2]
 
 
-def test_unreachable_discord_stops_the_run(db, capsys):
+def test_unreachable_discord_stops_the_run(db, log):
     two_matches(db)
     error = httpx.ConnectError(f"cannot reach {WEBHOOK}")
     fake = FakeDiscord(*[error] * discord.MAX_ATTEMPTS)
     assert send(db, fake) == 1
     assert len(fake.messages) == discord.MAX_ATTEMPTS
-    out = capsys.readouterr().out
+    out = log()
     assert "1 failed, 1 not tried" in out
     assert "secret-token" not in out
 
@@ -271,7 +273,7 @@ def test_one_failing_message_does_not_block_the_rest(db, make_failure, attempts)
     assert [row.external_id for row in db.unnotified_matches()] == ["1"]
 
 
-def test_failures_in_a_row_stop_the_run(db, capsys):
+def test_failures_in_a_row_stop_the_run(db, log):
     count = MAX_CONSECUTIVE_FAILURES + 1
     add(db, *[job(str(number)) for number in range(count)])
     for number in range(count):
@@ -279,7 +281,7 @@ def test_failures_in_a_row_stop_the_run(db, capsys):
     fake = FakeDiscord(*[httpx.Response(403) for _ in range(count)])
     assert send(db, fake) == MAX_CONSECUTIVE_FAILURES
     assert len(fake.messages) == MAX_CONSECUTIVE_FAILURES
-    assert "1 not tried" in capsys.readouterr().out
+    assert "1 not tried" in log()
 
 
 def test_rejected_message_does_not_stop_the_rest(db):
@@ -308,9 +310,22 @@ def test_notify_command_reads_the_env_file_and_the_age_limit(tmp_path, monkeypat
     with Store(tmp_path / "x.db") as db:
         two_ages(db)
     fake = FakeDiscord()
-    monkeypatch.setattr(cli.httpx, "Client", lambda **kwargs: fake.client)
+    monkeypatch.setattr(app.httpx, "Client", lambda **kwargs: fake.client)
     assert cli.main(["notify", "--criteria", "criteria.yaml", "--db", "x.db"]) == 0
     assert len(fake.messages) == 1
+
+
+def test_webhook_url_is_not_logged(tmp_path, monkeypatch, caplog):
+    with Store(tmp_path / "x.db") as db:
+        two_matches(db)
+    fake = FakeDiscord(httpx.Response(204), httpx.Response(404))
+    monkeypatch.setattr(app.httpx, "Client", lambda **kwargs: fake.client)
+    # As under a runtime that logs everything.
+    caplog.set_level(logging.DEBUG)
+    summary = app.notify(tmp_path / "x.db", Criteria(titles=["any"]), WEBHOOK)
+    assert summary == NotifySummary(sent=1, failed=1, not_tried=0, too_old=0)
+    assert "Discord answered 404" in caplog.text
+    assert "secret-token" not in caplog.text
 
 
 def test_notify_command_needs_the_criteria_file(tmp_path, monkeypatch, capsys):

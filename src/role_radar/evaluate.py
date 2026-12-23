@@ -1,10 +1,24 @@
 """Judge stored jobs against the owner's criteria."""
 
+import logging
+from dataclasses import dataclass
+
 from role_radar.claude import ClaudeJudge
 from role_radar.criteria import Criteria, recent, title_matches
 from role_radar.failures import FailureGuard
 from role_radar.storage import Store
 from role_radar.text import printable
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class EvaluateSummary:
+    """How many jobs were judged, matched and failed in one run."""
+
+    evaluated: int
+    matched: int
+    failed: int
 
 
 class Evaluator:
@@ -13,19 +27,18 @@ class Evaluator:
         self._judge = judge
         self._criteria = criteria
 
-    def run(self, limit: int | None = None) -> int:
+    def run(self, limit: int | None = None) -> EvaluateSummary:
         """Judge open jobs that pass the title and age filters and have no verdict.
 
         A job is judged again only if its posting changes. New criteria, a new model or new
-        instructions leave saved verdicts alone. Each verdict is saved as it arrives. Returns
-        the number of jobs that failed.
+        instructions leave saved verdicts alone. Each verdict is saved as it arrives.
         """
         pending = self._store.unevaluated_jobs()
         titled = [job for job in pending if title_matches(job.title, self._criteria.titles)]
         jobs = recent(titled, self._criteria.max_posting_age_days)
         undated = sum(job.posted_at is None for job in titled)
         selected = jobs[:limit]
-        print(
+        logger.info(
             f"{len(selected)} to evaluate, {len(pending) - len(titled)} skipped by title, "
             f"{len(titled) - len(jobs)} skipped as too old, "
             f"{len(jobs) - len(selected)} left for later, {undated} without a posting date"
@@ -42,12 +55,12 @@ class Evaluator:
                 evaluated += 1
                 if verdict.match:
                     matches += 1
-                    print(
+                    logger.info(
                         f"MATCH {verdict.score}: {printable(job.title)} "
                         f"({printable(job.company)}) {printable(job.url)}\n"
                         f"  {printable(verdict.reason)}"
                     )
             if guard.stopped:
                 break
-        print(f"{evaluated} evaluated, {matches} matched, {guard.failures} failed")
-        return guard.failures
+        logger.info(f"{evaluated} evaluated, {matches} matched, {guard.failures} failed")
+        return EvaluateSummary(evaluated=evaluated, matched=matches, failed=guard.failures)

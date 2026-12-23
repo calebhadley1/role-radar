@@ -5,7 +5,7 @@ import json
 import httpx
 import pytest
 
-from role_radar import cli
+from role_radar import app, cli
 from role_radar.failures import ItemFailed
 from role_radar.ingest import Companies, Ingestor, load_companies
 from role_radar.sources import SOURCES, greenhouse
@@ -38,7 +38,8 @@ def fetch(board, client):
 
 
 def ingest(db, boards, client):
-    return Ingestor(db, {"greenhouse": greenhouse.GreenhouseSource(client)}, pause=0).run(boards)
+    sources = {"greenhouse": greenhouse.GreenhouseSource(client)}
+    return Ingestor(db, sources, pause=0).run(boards).failed
 
 
 def ingest_once(db, jobs):
@@ -115,10 +116,10 @@ def test_storage_error_does_not_stop_later_boards(db, connection, monkeypatch):
     assert connection.execute("SELECT board FROM jobs").fetchall() == [("two",)]
 
 
-def test_board_that_cannot_be_stored_is_reported_and_undone(db, connection, capsys):
+def test_board_that_cannot_be_stored_is_reported_and_undone(db, connection, log):
     connection.execute("DROP TABLE postings")
     assert ingest(db, [("greenhouse", "one")], client_returning([posting(1)])) == 1
-    assert "greenhouse/one: FAILED: could not store" in capsys.readouterr().out
+    assert "greenhouse/one: FAILED: could not store" in log()
     assert connection.execute("SELECT * FROM jobs").fetchall() == []
 
 
@@ -189,7 +190,7 @@ def test_exit_status_reports_board_failures(tmp_path, monkeypatch, status, code)
     path = tmp_path / "companies.yaml"
     path.write_text("greenhouse:\n  - one\n", encoding="utf-8")
     client = client_returning([], status)
-    monkeypatch.setattr(cli.httpx, "Client", lambda **kwargs: client)
+    monkeypatch.setattr(app.httpx, "Client", lambda **kwargs: client)
     assert cli.main(["ingest", "--companies", str(path), "--db", str(tmp_path / "x.db")]) == code
 
 
@@ -336,9 +337,9 @@ def test_malformed_yaml_is_reported_without_a_traceback(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("others", [[], [posting(1)]], ids=["all-skipped", "some-skipped"])
-def test_skipped_posting_cannot_add_lines_or_escape_codes(db, capsys, others):
+def test_skipped_posting_cannot_add_lines_or_escape_codes(db, log, others):
     bad = posting(2, id="2\nFORGED\x1b[2J", title="")
     ingest(db, [("greenhouse", "example")], client_returning([*others, bad]))
-    out = capsys.readouterr().out
+    out = log()
     assert "\x1b" not in out
     assert "\nFORGED" not in out
