@@ -1,0 +1,13 @@
+# Placeholder values. Copy to private/criteria.yaml and set your own.
+titles:
+  - "<job title to search for>"
+must_have:
+  - "<requirement a job has to meet>"
+nice_to_have:
+  - "<skill or trait that raises the score>"
+exclude:
+  - "<dealbreaker>"
+location:
+  remote: true
+  cities: []
+minimum_salary: null
