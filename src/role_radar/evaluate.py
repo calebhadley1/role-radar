@@ -3,9 +3,9 @@
 import logging
 from dataclasses import dataclass
 
-from role_radar.claude import ClaudeJudge
-from role_radar.criteria import Criteria, recent, title_matches
 from role_radar.failures import FailureGuard
+from role_radar.judges.claude import ClaudeJudge
+from role_radar.models.criteria import Criteria
 from role_radar.storage import Store
 from role_radar.text import printable
 
@@ -34,8 +34,8 @@ class Evaluator:
         instructions leave saved verdicts alone. Each verdict is saved as it arrives.
         """
         pending = self._store.unevaluated_jobs()
-        titled = [job for job in pending if title_matches(job.title, self._criteria.titles)]
-        jobs = recent(titled, self._criteria.max_posting_age_days)
+        titled = [job for job in pending if self._criteria.wants_title(job.title)]
+        jobs = [job for job in titled if self._criteria.is_recent(job)]
         undated = sum(job.posted_at is None for job in titled)
         selected = jobs[:limit]
         logger.info(

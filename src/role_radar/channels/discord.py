@@ -6,7 +6,7 @@ import time
 import httpx
 
 from role_radar.failures import ItemFailed, ServiceFailed, ServiceUnusable
-from role_radar.models import Match
+from role_radar.models.jobs import Match
 from role_radar.text import printable
 
 # Used when Discord does not say how long to wait.

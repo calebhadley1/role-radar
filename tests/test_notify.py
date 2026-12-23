@@ -7,10 +7,11 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from role_radar import app, cli, discord
-from role_radar.criteria import Criteria
+from role_radar import app, cli
+from role_radar.channels import discord
 from role_radar.failures import MAX_CONSECUTIVE_FAILURES
-from role_radar.models import FetchResult, Job, Match
+from role_radar.models.criteria import Criteria
+from role_radar.models.jobs import FetchResult, Job, Match
 from role_radar.notify import Notifier, NotifySummary
 from role_radar.storage import Store
 
@@ -68,7 +69,8 @@ def waits(monkeypatch) -> list[float]:
 
 
 def send(db, fake: FakeDiscord, webhook_url: str = WEBHOOK, max_age: int | None = None) -> int:
-    return Notifier(db, discord.DiscordChannel(fake.client, webhook_url), max_age).run().failed
+    criteria = Criteria(titles=["any"], max_posting_age_days=max_age)
+    return Notifier(db, discord.DiscordChannel(fake.client, webhook_url), criteria).run().failed
 
 
 def two_matches(db) -> None:

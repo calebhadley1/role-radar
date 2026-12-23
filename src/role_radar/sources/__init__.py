@@ -5,7 +5,7 @@ from typing import Protocol
 
 import httpx
 
-from role_radar.models import FetchResult
+from role_radar.models.jobs import FetchResult
 from role_radar.sources.greenhouse import GreenhouseSource
 
 

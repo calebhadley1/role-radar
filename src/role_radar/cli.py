@@ -4,14 +4,15 @@ import argparse
 import logging
 import os
 import sys
-from collections.abc import Callable
 from pathlib import Path
 
 from dotenv import dotenv_values
+from pydantic import BaseModel
 
 from role_radar import app
-from role_radar.criteria import load_criteria
-from role_radar.ingest import load_companies
+from role_radar.config import load_config
+from role_radar.models.companies import Companies
+from role_radar.models.criteria import Criteria
 
 
 class UsageError(Exception):
@@ -32,9 +33,9 @@ def _load_env_file() -> None:
             os.environ.setdefault(name, value)
 
 
-def _read[Config](load: Callable[[Path], Config], path: Path, template: str) -> Config:
+def _read[Model: BaseModel](path: Path, model: type[Model], template: str) -> Model:
     try:
-        return load(path)
+        return load_config(path, model)
     except FileNotFoundError as error:
         raise UsageError(f"{path} not found. Copy {template} there and edit it.") from error
     except ValueError as error:
@@ -42,12 +43,12 @@ def _read[Config](load: Callable[[Path], Config], path: Path, template: str) -> 
 
 
 def _ingest(args: argparse.Namespace) -> int:
-    companies = _read(load_companies, args.companies, "companies.example.yaml")
+    companies = _read(args.companies, Companies, "companies.example.yaml")
     return app.ingest(args.db, companies).failed
 
 
 def _evaluate(args: argparse.Namespace) -> int:
-    criteria = _read(load_criteria, args.criteria, "criteria.example.yaml")
+    criteria = _read(args.criteria, Criteria, "criteria.example.yaml")
     _load_env_file()
     return app.evaluate(args.db, criteria, args.limit).failed
 
@@ -57,7 +58,7 @@ def _notify(args: argparse.Namespace) -> int:
     webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
     if not webhook_url.startswith("https://"):
         raise UsageError("Set DISCORD_WEBHOOK_URL in .env to your channel's https:// webhook URL.")
-    criteria = _read(load_criteria, args.criteria, "criteria.example.yaml")
+    criteria = _read(args.criteria, Criteria, "criteria.example.yaml")
     return app.notify(args.db, criteria, webhook_url).failed
 
 
