@@ -50,7 +50,7 @@ To get matches on Discord, [create a webhook](https://support.discord.com/hc/en-
 .\.venv\Scripts\role-radar.exe notify
 ```
 
-Each open match is sent once, best score first, one message per job, so the first run can send many. A match that fails to send is tried again on the next run. A job is not announced again if its posting changes. Anyone with the webhook URL can post to your channel, so keep it private.
+Each open match that is not older than `max_posting_age_days` (if set) is sent once, best score first, one message per job, so the first run can send many. A match that fails to send is tried again on the next run. A job is not announced again if its posting changes. Anyone with the webhook URL can post to your channel, so keep it private.
 
 Run the tests with:
 

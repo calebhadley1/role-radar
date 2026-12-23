@@ -68,7 +68,7 @@ class Criteria(BaseModel):
     exclude: list[_Text] = []
     location: Location | None = None
     minimum_salary: int | None = None
-    # Checked here, before Claude is called, and never sent to it.
+    # Checked in code when judging and announcing, and never sent to Claude.
     max_posting_age_days: int | None = Field(default=None, ge=1)
 
     @field_validator("titles")
@@ -104,20 +104,16 @@ def title_matches(title: str, wanted: list[str]) -> bool:
     return any(_words(entry) <= words for entry in wanted)
 
 
-def _posted_at(job: sqlite3.Row) -> datetime:
-    """When the job was posted, or first seen here if the source gave no usable date."""
-    try:
-        posted = datetime.fromisoformat(job["posted_at"] or "")
-    except ValueError:
-        posted = datetime.fromisoformat(job["first_seen_at"])
-    return posted if posted.tzinfo else posted.replace(tzinfo=UTC)
-
-
-def _recent(jobs: list[sqlite3.Row], max_age_days: int | None) -> list[sqlite3.Row]:
+def recent(jobs: list[sqlite3.Row], max_age_days: int | None) -> list[sqlite3.Row]:
+    """Jobs posted within the limit. One without a posting date is aged from when first seen."""
     if max_age_days is None:
         return jobs
     oldest = datetime.now(UTC) - timedelta(days=max_age_days)
-    return [job for job in jobs if _posted_at(job) >= oldest]
+    return [
+        job
+        for job in jobs
+        if datetime.fromisoformat(job["posted_at"] or job["first_seen_at"]) >= oldest
+    ]
 
 
 def _stated(values: dict) -> dict:
@@ -171,11 +167,13 @@ def run(
 
     pending = storage.unevaluated_jobs(connection)
     titled = [job for job in pending if title_matches(job["title"], criteria.titles)]
-    jobs = _recent(titled, criteria.max_posting_age_days)
+    jobs = recent(titled, criteria.max_posting_age_days)
+    undated = sum(job["posted_at"] is None for job in titled)
     selected = jobs[:limit]
     print(
         f"{len(selected)} to evaluate, {len(pending) - len(titled)} skipped by title, "
-        f"{len(titled) - len(jobs)} skipped as too old, {len(jobs) - len(selected)} left for later"
+        f"{len(titled) - len(jobs)} skipped as too old, "
+        f"{len(jobs) - len(selected)} left for later, {undated} without a posting date"
     )
 
     evaluated = matches = failures = in_a_row = 0

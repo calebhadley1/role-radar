@@ -48,14 +48,20 @@ def _ingest(args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
-def _evaluate(args: argparse.Namespace) -> int:
+def _load_criteria(path: Path) -> evaluate.Criteria | None:
+    """The criteria, or None after printing what is wrong with the file."""
     try:
-        criteria = evaluate.load_criteria(args.criteria)
+        return evaluate.load_criteria(path)
     except FileNotFoundError:
-        print(f"{args.criteria} not found. Copy criteria.example.yaml there and edit it.")
-        return 2
+        print(f"{path} not found. Copy criteria.example.yaml there and edit it.")
     except ValueError as error:
         print(error)
+    return None
+
+
+def _evaluate(args: argparse.Namespace) -> int:
+    criteria = _load_criteria(args.criteria)
+    if criteria is None:
         return 2
 
     _load_env_file()
@@ -74,11 +80,14 @@ def _notify(args: argparse.Namespace) -> int:
     if not webhook_url.startswith("https://"):
         print("Set DISCORD_WEBHOOK_URL in .env to your channel's https:// webhook URL.")
         return 2
+    criteria = _load_criteria(args.criteria)
+    if criteria is None:
+        return 2
 
     connection = storage.connect(args.db)
     try:
         with httpx.Client(timeout=60, headers={"User-Agent": "role-radar"}) as client:
-            failures = notify.run(connection, webhook_url, client)
+            failures = notify.run(connection, webhook_url, client, criteria.max_posting_age_days)
     finally:
         connection.close()
     return 1 if failures else 0
@@ -93,13 +102,14 @@ def main(argv: list[str] | None = None) -> int:
     ingest_parser.set_defaults(handler=_ingest)
 
     evaluate_parser = commands.add_parser("evaluate", help="judge stored jobs with Claude")
-    evaluate_parser.add_argument("--criteria", type=Path, default=Path("private/criteria.yaml"))
     evaluate_parser.add_argument("--limit", type=_positive, help="judge at most this many jobs")
     evaluate_parser.set_defaults(handler=_evaluate)
 
     notify_parser = commands.add_parser("notify", help="send new matches to Discord")
     notify_parser.set_defaults(handler=_notify)
 
+    for command in (evaluate_parser, notify_parser):
+        command.add_argument("--criteria", type=Path, default=Path("private/criteria.yaml"))
     for command in (ingest_parser, evaluate_parser, notify_parser):
         command.add_argument("--db", type=Path, default=Path("data/role_radar.db"))
     args = parser.parse_args(argv)

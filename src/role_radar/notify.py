@@ -7,6 +7,7 @@ import time
 import httpx
 
 from role_radar import storage
+from role_radar.evaluate import recent
 from role_radar.text import printable
 
 PAUSE_SECONDS = 1.0
@@ -90,15 +91,18 @@ def run(
     connection: sqlite3.Connection,
     webhook_url: str,
     client: httpx.Client,
+    max_posting_age_days: int | None = None,
     pause: float = PAUSE_SECONDS,
 ) -> int:
-    """Announce open matches, best first, one message each. Returns the number that failed.
+    """Announce open matches within the age limit, best first, one message each.
 
     A match is recorded once Discord accepts it, so a failed one is sent on the next run.
     A failure that may be about one message does not stop the rest, unless several come in a row.
+    Returns the number that failed.
     Errors are reported without their text, which would include the secret webhook URL.
     """
-    matches = storage.unnotified_matches(connection)
+    unsent = storage.unnotified_matches(connection)
+    matches = recent(unsent, max_posting_age_days)
     sent = failures = in_a_row = 0
     for index, match in enumerate(matches):
         if index:
@@ -129,5 +133,8 @@ def run(
         if in_a_row == MAX_CONSECUTIVE_FAILURES:
             print(f"STOPPED: {in_a_row} failures in a row")
             break
-    print(f"{sent} sent, {failures} failed, {len(matches) - sent - failures} not tried")
+    print(
+        f"{sent} sent, {failures} failed, {len(matches) - sent - failures} not tried, "
+        f"{len(unsent) - len(matches)} skipped as too old"
+    )
     return failures

@@ -48,6 +48,23 @@ def test_description_is_converted_to_plain_text():
     assert job.description == "Build & run pipelines.\nPython"
 
 
+@pytest.mark.parametrize(
+    ("published", "stored"),
+    [
+        ("2026-01-01T00:00:00-05:00", "2026-01-01T00:00:00-05:00"),
+        ("2026-01-01T00:00:00Z", "2026-01-01T00:00:00+00:00"),
+        ("2026-01-01T00:00:00", None),
+        ("last week", None),
+        ("", None),
+        (None, None),
+    ],
+    ids=["offset", "utc", "no-time-zone", "not-a-date", "empty", "null"],
+)
+def test_only_a_usable_posting_date_is_stored(connection, published, stored):
+    ingest_once(connection, [posting(1, first_published=published)])
+    assert connection.execute("SELECT posted_at FROM jobs").fetchall() == [(stored,)]
+
+
 def test_new_unchanged_changed_closed_and_reopened(connection):
     assert ingest_once(connection, [posting(1), posting(2)]) == storage.Counts(new=2)
     assert ingest_once(connection, [posting(1), posting(2)]) == storage.Counts(unchanged=2)

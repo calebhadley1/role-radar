@@ -175,10 +175,8 @@ def test_old_postings_are_not_sent_to_claude(connection, capsys):
     assert [row[0] for row in verdicts(connection)] == ["1", "2"]
 
 
-@pytest.mark.parametrize("posted_at", [None, "", "last week"])
-def test_posting_without_a_usable_date_is_aged_from_when_it_was_first_seen(connection, posted_at):
-    jobs = [job(n).model_copy(update={"posted_at": posted_at}) for n in ("1", "2")]
-    store(connection, *jobs)
+def test_undated_posting_is_counted_and_aged_from_when_it_was_first_seen(connection, capsys):
+    store(connection, job("1"), job("2"))
     with connection:
         connection.execute(
             "UPDATE jobs SET first_seen_at = ? WHERE external_id = '2'", (days_ago(8),)
@@ -186,14 +184,7 @@ def test_posting_without_a_usable_date_is_aged_from_when_it_was_first_seen(conne
     criteria = evaluate.Criteria(titles=["data engineer"], max_posting_age_days=7)
     evaluate.run(connection, criteria, FakeClaude().client)
     assert [row[0] for row in verdicts(connection)] == ["1"]
-
-
-def test_posting_date_without_a_time_zone_is_accepted(connection):
-    today = datetime.now(UTC).replace(tzinfo=None).isoformat()
-    store(connection, job("1").model_copy(update={"posted_at": today}))
-    criteria = evaluate.Criteria(titles=["data engineer"], max_posting_age_days=7)
-    evaluate.run(connection, criteria, FakeClaude().client)
-    assert [row[0] for row in verdicts(connection)] == ["1"]
+    assert "2 without a posting date" in capsys.readouterr().out
 
 
 def test_closed_jobs_are_not_judged(connection):
