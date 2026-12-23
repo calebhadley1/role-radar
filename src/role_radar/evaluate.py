@@ -92,7 +92,7 @@ def load_criteria(path: Path) -> Criteria:
 
 def _words(text: str) -> set[str]:
     # A leading dot is part of a word, as in ".NET" and "ASP.NET", but not in "Sr.Engineer".
-    return set(re.findall(r"(?:(?<!\w)\.|\.(?=net\b))?\w+[+#]*", text.casefold()))
+    return set(re.findall(r"(?:(?<![\w.])\.|\.(?=net\b))?\w+[+#]*", text.casefold()))
 
 
 def title_matches(title: str, wanted: list[str]) -> bool:
@@ -108,12 +108,14 @@ def _stated(values: dict) -> dict:
 
 
 def _rejects_posting(error: anthropic.AnthropicError) -> bool:
-    """True if the API refused this posting for its size, rather than failing any request."""
+    """True if the API refused this posting's size or content, rather than failing any request."""
     if not isinstance(error, anthropic.APIStatusError):
         return False
     # Other 400s, such as a rejected parameter or an empty credit balance, hit every job.
+    message = str(error).lower()
     return error.status_code == 413 or (
-        error.status_code == 400 and "prompt is too long" in str(error).lower()
+        error.status_code == 400
+        and any(text in message for text in ("prompt is too long", "content filtering policy"))
     )
 
 

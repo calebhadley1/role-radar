@@ -355,8 +355,12 @@ def test_unrestricted_location_and_empty_lists_are_not_sent(connection):
 
 @pytest.mark.parametrize(
     ("status", "message"),
-    [(400, "prompt is too long: 9 tokens > 8 maximum"), (413, "nope")],
-    ids=["too-long", "too-large"],
+    [
+        (400, "prompt is too long: 9 tokens > 8 maximum"),
+        (400, "Output blocked by content filtering policy"),
+        (413, "nope"),
+    ],
+    ids=["too-long", "content-filter", "too-large"],
 )
 def test_rejected_postings_do_not_stop_the_run(connection, status, message):
     store(connection, *[job(str(n)) for n in range(8)])
@@ -407,10 +411,14 @@ def test_leading_dot_is_part_of_a_title_word():
     assert evaluate.title_matches(".NET Developer", [".NET developer"])
     assert evaluate.title_matches("ASP.NET Developer", [".NET developer"])
     assert evaluate.title_matches("Sr.Engineer", ["engineer"])
+    assert evaluate.title_matches("Engineer ...Python", ["python engineer"])
 
 
 def test_hidden_paragraph_ends_at_a_following_block():
-    for tag in ("blockquote", "section", "article", "header", "footer", "pre", "form", "dl"):
+    for tag in (
+        *("blockquote", "section", "article", "header", "footer", "pre", "form", "dl"),
+        *("center", "dir", "listing", "xmp"),
+    ):
         content = f"<p hidden>x<{tag}>Requires Python</{tag}>"
         assert greenhouse.html_to_text(content) == "Requires Python", tag
 
@@ -422,3 +430,9 @@ def test_runs_without_a_console(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.anthropic, "Anthropic", lambda: client)
     monkeypatch.setattr(cli.sys, "stdout", None)
     assert cli.main(["evaluate", "--criteria", "criteria.yaml", "--db", "x.db"]) == 0
+
+
+@pytest.mark.parametrize("tag", ["blockquote", "section", "article", "header", "footer", "pre"])
+def test_neighbouring_blocks_are_separate_lines(tag):
+    content = f"<{tag}>Requires Python</{tag}><{tag}>Onsite</{tag}>"
+    assert greenhouse.html_to_text(content) == "Requires Python\nOnsite"

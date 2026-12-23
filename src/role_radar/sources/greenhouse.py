@@ -16,7 +16,6 @@ from role_radar.models import FetchResult, Job
 API = "https://boards-api.greenhouse.io/v1/boards/{board}/jobs"
 BOARD_NAME = re.compile(r"[A-Za-z0-9_-]+")
 ATTEMPTS = 3
-BLOCK_TAGS = {"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr"}
 HIDDEN_TAGS = {"script", "style"}
 # Whole property names only, so "backface-visibility: hidden" does not count.
 HIDDEN_STYLE = re.compile(
@@ -36,10 +35,12 @@ IMPLIED_END = {
 }
 # Start tags that end an open paragraph, as browsers do.
 ENDS_PARAGRAPH = set(
-    "address article aside blockquote dd details dialog div dl dt fieldset figcaption figure "
-    "footer form h1 h2 h3 h4 h5 h6 header hgroup hr li main menu nav ol p pre search section "
-    "summary table ul".split()
+    "address article aside blockquote center dd details dialog dir div dl dt fieldset figcaption "
+    "figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr li listing main menu nav ol p pre "
+    "search section summary table ul xmp".split()
 )
+# Elements that start and end a line of the extracted text.
+BLOCK_TAGS = ENDS_PARAGRAPH | {"br", "tr"}
 
 
 class _TextExtractor(HTMLParser):
