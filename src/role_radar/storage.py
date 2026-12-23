@@ -3,7 +3,8 @@
 `jobs` holds the current state of each posting. `postings` keeps every distinct version of
 the raw payload (ignoring timestamp-only updates), so new evaluation logic can be re-run over
 old data. Its `fetched_at` is when that version was last seen. `evaluations` holds the latest
-verdict on each job, with the posting version it was made from.
+verdict on each job, with the posting version it was made from. `notifications` records the
+matches already announced, so each job is announced once.
 """
 
 import json
@@ -52,6 +53,13 @@ CREATE TABLE IF NOT EXISTS evaluations (
     score INTEGER NOT NULL,
     reason TEXT NOT NULL,
     evaluated_at TEXT NOT NULL,
+    PRIMARY KEY (source, board, external_id)
+);
+CREATE TABLE IF NOT EXISTS notifications (
+    source TEXT NOT NULL,
+    board TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    notified_at TEXT NOT NULL,
     PRIMARY KEY (source, board, external_id)
 );
 """
@@ -192,4 +200,27 @@ def save_evaluation(
                 reason,
                 datetime.now(UTC).isoformat(),
             ),
+        )
+
+
+def unnotified_matches(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Open jobs whose current content matched and that were never announced, best first."""
+    cursor = connection.cursor()
+    cursor.row_factory = sqlite3.Row
+    return cursor.execute(
+        """
+        SELECT jobs.*, e.score, e.reason FROM jobs
+        JOIN evaluations AS e USING (source, board, external_id, content_hash)
+        LEFT JOIN notifications AS n USING (source, board, external_id)
+        WHERE jobs.closed_at IS NULL AND e.matched AND n.external_id IS NULL
+        ORDER BY e.score DESC, jobs.first_seen_at DESC, jobs.source, jobs.board, jobs.external_id
+        """
+    ).fetchall()
+
+
+def record_notification(connection: sqlite3.Connection, job: sqlite3.Row) -> None:
+    with connection:
+        connection.execute(
+            "INSERT INTO notifications VALUES (?, ?, ?, ?)",
+            (job["source"], job["board"], job["external_id"], datetime.now(UTC).isoformat()),
         )

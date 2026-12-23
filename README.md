@@ -2,13 +2,13 @@
 
 A job-search pipeline that ingests new postings daily, evaluates them with Claude against criteria you choose, and notifies you about the matches.
 
-**Status:** ingestion from Greenhouse and evaluation with Claude work. Notifications are not built yet.
+**Status:** ingestion from Greenhouse, evaluation with Claude and Discord notifications work. Daily scheduling is not set up yet.
 
 ## Goal
 
 1. **Ingest** jobs from job board APIs once a day.
 2. **Evaluate and filter** them with Claude. Titles, skills, location, salary and exclusions are all configurable.
-3. **Notify** you of matches by email, SMS or Discord.
+3. **Notify** you of matches on Discord.
 
 ## Quick start
 
@@ -44,6 +44,14 @@ Edit `private\criteria.yaml`. Then either sign in with `ant auth login` ([Anthro
 
 Without `--limit`, every open job that passes the title filter and has no verdict is sent to Claude Haiku 5.5, which is billed per use. A job is judged again only if its posting changes; editing your criteria does not rejudge jobs that already have a verdict. Matches are printed and all verdicts are saved in the database. Posting text is written by others and can try to raise its own score, so read a match before relying on it.
 
+To get matches on Discord, [create a webhook](https://support.discord.com/hc/en-us/articles/228383668) for a channel, put its URL in `.env` as `DISCORD_WEBHOOK_URL`, and run:
+
+```powershell
+.\.venv\Scripts\role-radar.exe notify
+```
+
+Each open match is sent once, best score first, one message per job, so the first run can send many. A match that fails to send is tried again on the next run. A job is not announced again if its posting changes. Anyone with the webhook URL can post to your channel, so keep it private.
+
 Run the tests with:
 
 ```powershell
@@ -56,7 +64,7 @@ Run the tests with:
 |---|---|---|
 | `private/companies.yaml` | Companies to follow (template: `companies.example.yaml`) | Yes |
 | `private/criteria.yaml` | Your search criteria (template: `criteria.example.yaml`) | Yes |
-| `.env` | API key and notification settings (template: `.env.example`) | API key only |
+| `.env` | API key and notification settings (template: `.env.example`) | API key and Discord webhook |
 
 ## Design notes
 
@@ -66,7 +74,7 @@ Run the tests with:
 
 - [x] Ingest from Greenhouse, with storage and change detection
 - [x] Evaluate jobs with Claude
-- [ ] Notify of matches
+- [x] Notify of matches on Discord
 - [ ] Run daily on a schedule
 
 ## Private data

@@ -9,7 +9,7 @@ import anthropic
 import httpx
 from dotenv import dotenv_values
 
-from role_radar import evaluate, ingest, storage
+from role_radar import evaluate, ingest, notify, storage
 
 
 def _positive(text: str) -> int:
@@ -68,6 +68,22 @@ def _evaluate(args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
+def _notify(args: argparse.Namespace) -> int:
+    _load_env_file()
+    webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    if not webhook_url.startswith("https://"):
+        print("Set DISCORD_WEBHOOK_URL in .env to your channel's https:// webhook URL.")
+        return 2
+
+    connection = storage.connect(args.db)
+    try:
+        with httpx.Client(timeout=60, headers={"User-Agent": "role-radar"}) as client:
+            failures = notify.run(connection, webhook_url, client)
+    finally:
+        connection.close()
+    return 1 if failures else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="role-radar")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -81,7 +97,10 @@ def main(argv: list[str] | None = None) -> int:
     evaluate_parser.add_argument("--limit", type=_positive, help="judge at most this many jobs")
     evaluate_parser.set_defaults(handler=_evaluate)
 
-    for command in (ingest_parser, evaluate_parser):
+    notify_parser = commands.add_parser("notify", help="send new matches to Discord")
+    notify_parser.set_defaults(handler=_notify)
+
+    for command in (ingest_parser, evaluate_parser, notify_parser):
         command.add_argument("--db", type=Path, default=Path("data/role_radar.db"))
     args = parser.parse_args(argv)
 
