@@ -1,6 +1,7 @@
 """Command line entry point: reads arguments and settings, and reports failure as exit status."""
 
 import argparse
+import io
 import logging
 import os
 import sys
@@ -65,7 +66,7 @@ def _notify(args: argparse.Namespace) -> int:
 def _log_to_console() -> None:
     # A posting can hold characters the console cannot show; that must not end an unattended run.
     # There is no stdout without a console, as under pythonw.
-    if sys.stdout is not None:
+    if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(errors="replace")
     logger = logging.getLogger("role_radar")
     logger.setLevel(logging.INFO)

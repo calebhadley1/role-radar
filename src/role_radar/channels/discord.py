@@ -29,8 +29,7 @@ def _plain(text: str, limit: int) -> str:
     text = re.sub(r"([\\`*_~|>#\-\[\]()<])", r"\\\1", text)
     if len(text) > limit:
         # Cut between characters, never between a backslash and what it escapes.
-        kept = re.match(r"(?:\\.|[^\\])*", text[: limit - 1]).group()
-        text = kept + "…"
+        text = "".join(re.findall(r"\\.|[^\\]", text[: limit - 1])) + "…"
     return text
 
 

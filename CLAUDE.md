@@ -16,12 +16,21 @@ Judge designs against this. Anything built for more than this needs a reason.
 Once the Python package is in place:
 
 - Install: `python -m pip install -e ".[dev]"`
-- Check: `ruff check .`, `ruff format --check .` and `pytest`
+- Check: `ruff check .`, `ruff format --check .`, `pyright` and `pytest`
 
 ## Rules
 
 - This repository is public. Keep personal data and secrets out of git, including tests and fixtures. They belong in `.env`, `private/` or `data/`.
 - Tests run offline. Fake HTTP responses instead of calling real APIs.
+
+## Design
+
+- The stages (`ingest`, `evaluate`, `notify`) are classes that get their collaborators through the constructor. Vendor code belongs in `sources/`, `judges/` or `channels/`, which report errors with the exceptions in `failures.py`.
+- `cli.py` only handles arguments, settings and exit status. Wiring belongs in `app.py`, and SQL in `storage.py`.
+- Validate config with pydantic models. Put logic about a model's own data in its methods.
+- Types used by several modules go in `models/`. A type used by one module stays there.
+- Before writing custom parsing, validation or retry code, look for a library that does it, and say in the PR what you found.
+- Propose a short design and wait for the owner's approval before adding a new stage, a new kind of adapter or a storage change.
 
 ## Handling review findings
 
