@@ -5,7 +5,9 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from role_radar.text import printable
 
 # Raw fields that can move without the posting changing.
 VOLATILE_RAW_FIELDS = {"updated_at"}
@@ -69,10 +71,22 @@ class StoredJob:
     content_hash: str
     first_seen_at: str
 
+    @property
+    def label(self) -> str:
+        """Names the job in printed output."""
+        return f"{self.source}/{self.board} job {printable(self.external_id)}"
+
 
 @dataclass(frozen=True)
 class Match(StoredJob):
     """A stored job that fits the criteria, with its verdict."""
 
     score: int
+    reason: str
+
+
+# Whether one job fits the criteria. Claude is sent this schema, which would include a docstring.
+class Verdict(BaseModel):
+    match: bool
+    score: int = Field(ge=0, le=100)
     reason: str

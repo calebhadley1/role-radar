@@ -6,8 +6,10 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from role_radar import cli, notify
+from role_radar import cli, discord
+from role_radar.failures import MAX_CONSECUTIVE_FAILURES
 from role_radar.models import FetchResult, Job, Match
+from role_radar.notify import Notifier
 from role_radar.storage import Store
 
 WEBHOOK = "https://discord.example/api/webhooks/1/secret-token"
@@ -59,12 +61,12 @@ class FakeDiscord:
 @pytest.fixture(autouse=True)
 def waits(monkeypatch) -> list[float]:
     waits: list[float] = []
-    monkeypatch.setattr(notify.time, "sleep", waits.append)
+    monkeypatch.setattr("time.sleep", waits.append)
     return waits
 
 
-def send(db, fake: FakeDiscord) -> int:
-    return notify.run(db, WEBHOOK, fake.client)
+def send(db, fake: FakeDiscord, webhook_url: str = WEBHOOK, max_age: int | None = None) -> int:
+    return Notifier(db, discord.DiscordChannel(fake.client, webhook_url), max_age).run()
 
 
 def two_matches(db) -> None:
@@ -109,7 +111,7 @@ def two_ages(db) -> None:
 def test_matches_past_the_age_limit_are_not_sent(db, capsys):
     two_ages(db)
     fake = FakeDiscord()
-    assert notify.run(db, WEBHOOK, fake.client, max_posting_age_days=7) == 0
+    assert send(db, fake, max_age=7) == 0
     assert ["new" in message["content"] for message in fake.messages] == [True]
     assert "1 skipped as too old" in capsys.readouterr().out
 
@@ -132,7 +134,7 @@ def test_posting_text_cannot_ping_or_disguise_links(db):
     send(db, fake)
     message = fake.messages[0]
     assert message["allowed_mentions"] == {"parse": []}
-    assert message["flags"] == notify.SUPPRESS_EMBEDS
+    assert message["flags"] == discord.SUPPRESS_EMBEDS
     assert "\\[Apply\\]\\(https:\u200b//bad.example\\) now" in message["content"]
     assert len(message["content"]) <= 2000
 
@@ -141,7 +143,7 @@ def test_discord_is_asked_to_confirm_each_message(db):
     add(db, job("1"))
     judge(db, "1")
     fake = FakeDiscord()
-    notify.run(db, WEBHOOK + "?thread_id=5", fake.client)
+    send(db, fake, WEBHOOK + "?thread_id=5")
     assert dict(fake.urls[0].params) == {"thread_id": "5", "wait": "true"}
 
 
@@ -153,7 +155,7 @@ def test_escaped_fields_stay_within_the_message_limit():
         title="-" * 500,
         company="[" * 500,
         location="x" + "(" * 500,
-        url="https://example.com/" + "a" * (notify.MAX_URL_LENGTH - 20),
+        url="https://example.com/" + "a" * (discord.MAX_URL_LENGTH - 20),
         description="",
         posted_at=None,
         content_hash="",
@@ -161,7 +163,7 @@ def test_escaped_fields_stay_within_the_message_limit():
         score=100,
         reason="*" * 900,
     )
-    message = notify.format_match(match)
+    message = discord.format_match(match)
     assert len(message) <= 2000
     assert message.endswith(match.url)
     # No field may end in half an escape pair.
@@ -175,7 +177,7 @@ def test_escaped_fields_stay_within_the_message_limit():
         ("https://ok.example/1 [Apply](https://bad.example)", None),
         ("https://ok.example/\n2", None),
         ("javascript:alert(1)", None),
-        ("https://ok.example/" + "a" * notify.MAX_URL_LENGTH, None),
+        ("https://ok.example/" + "a" * discord.MAX_URL_LENGTH, None),
     ],
     ids=["brackets", "disguised-link", "newline", "not-http", "too-long"],
 )
@@ -219,9 +221,9 @@ def test_broken_webhook_stops_and_everything_is_retried(db, capsys, failure):
 
 def test_persistent_rate_limit_stops_the_run(db):
     two_matches(db)
-    fake = FakeDiscord(*[httpx.Response(429) for _ in range(notify.MAX_ATTEMPTS)])
+    fake = FakeDiscord(*[httpx.Response(429) for _ in range(discord.MAX_ATTEMPTS)])
     assert send(db, fake) == 1
-    assert len(fake.messages) == notify.MAX_ATTEMPTS
+    assert len(fake.messages) == discord.MAX_ATTEMPTS
 
 
 @pytest.mark.parametrize(
@@ -245,9 +247,9 @@ def test_brief_outage_is_retried(db, waits, failure):
 def test_unreachable_discord_stops_the_run(db, capsys):
     two_matches(db)
     error = httpx.ConnectError(f"cannot reach {WEBHOOK}")
-    fake = FakeDiscord(*[error] * notify.MAX_ATTEMPTS)
+    fake = FakeDiscord(*[error] * discord.MAX_ATTEMPTS)
     assert send(db, fake) == 1
-    assert len(fake.messages) == notify.MAX_ATTEMPTS
+    assert len(fake.messages) == discord.MAX_ATTEMPTS
     out = capsys.readouterr().out
     assert "1 failed, 1 not tried" in out
     assert "secret-token" not in out
@@ -257,7 +259,7 @@ def test_unreachable_discord_stops_the_run(db, capsys):
     ("make_failure", "attempts"),
     [
         (lambda: httpx.Response(403), 1),
-        (lambda: httpx.Response(500), notify.MAX_ATTEMPTS),
+        (lambda: httpx.Response(500), discord.MAX_ATTEMPTS),
         (lambda: httpx.ReadTimeout("no answer"), 1),
     ],
     ids=["forbidden", "server-error", "no-answer"],
@@ -270,13 +272,13 @@ def test_one_failing_message_does_not_block_the_rest(db, make_failure, attempts)
 
 
 def test_failures_in_a_row_stop_the_run(db, capsys):
-    count = notify.MAX_CONSECUTIVE_FAILURES + 1
+    count = MAX_CONSECUTIVE_FAILURES + 1
     add(db, *[job(str(number)) for number in range(count)])
     for number in range(count):
         judge(db, str(number))
     fake = FakeDiscord(*[httpx.Response(403) for _ in range(count)])
-    assert send(db, fake) == notify.MAX_CONSECUTIVE_FAILURES
-    assert len(fake.messages) == notify.MAX_CONSECUTIVE_FAILURES
+    assert send(db, fake) == MAX_CONSECUTIVE_FAILURES
+    assert len(fake.messages) == MAX_CONSECUTIVE_FAILURES
     assert "1 not tried" in capsys.readouterr().out
 
 

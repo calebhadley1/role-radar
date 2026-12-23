@@ -1,5 +1,18 @@
-"""Job sources. Each one is a `fetch(board, client) -> FetchResult` function."""
+"""Job sources. Each one is a class that takes an HTTP client and can fetch a board."""
 
-from role_radar.sources import greenhouse
+from collections.abc import Callable
+from typing import Protocol
 
-SOURCES = {"greenhouse": greenhouse.fetch}
+import httpx
+
+from role_radar.models import FetchResult
+from role_radar.sources.greenhouse import GreenhouseSource
+
+
+class JobSource(Protocol):
+    def fetch(self, board: str) -> FetchResult:
+        """Return the board's open postings. Raises ItemFailed if they cannot be read."""
+        ...
+
+
+SOURCES: dict[str, Callable[[httpx.Client], JobSource]] = {"greenhouse": GreenhouseSource}
