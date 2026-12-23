@@ -42,7 +42,7 @@ Edit `private\criteria.yaml`. Then either sign in with `ant auth login` ([Anthro
 .\.venv\Scripts\role-radar.exe evaluate --limit 20
 ```
 
-Without `--limit`, every open job that passes the title filter and has no verdict is sent to Claude Haiku 5.5, which is billed per use. A job is judged again only if its posting changes; editing your criteria does not rejudge jobs that already have a verdict. Matches are printed and all verdicts are saved in the database.
+Without `--limit`, every open job that passes the title filter and has no verdict is sent to Claude Haiku 5.5, which is billed per use. A job is judged again only if its posting changes; editing your criteria does not rejudge jobs that already have a verdict. Matches are printed and all verdicts are saved in the database. Posting text is written by others and can try to raise its own score, so read a match before relying on it.
 
 Run the tests with:
 

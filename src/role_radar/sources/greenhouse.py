@@ -18,28 +18,43 @@ BOARD_NAME = re.compile(r"[A-Za-z0-9_-]+")
 ATTEMPTS = 3
 BLOCK_TAGS = {"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr"}
 HIDDEN_TAGS = {"script", "style"}
+HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.IGNORECASE)
+# Elements that never have an end tag, so they cannot hide what follows.
+VOID_TAGS = {"area", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
 
 
 class _TextExtractor(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.parts: list[str] = []
-        self.hidden = False
+        # The outermost hidden element still open, and how many of its tag are open inside it.
+        self.hidden_tag: str | None = None
+        self.depth = 0
 
     def handle_starttag(self, tag: str, attrs: list) -> None:
-        if tag in HIDDEN_TAGS:
-            self.hidden = True
+        if self.hidden_tag is None and tag not in VOID_TAGS:
+            values = dict(attrs)
+            if (
+                tag in HIDDEN_TAGS
+                or "hidden" in values
+                or HIDDEN_STYLE.search(values.get("style") or "")
+            ):
+                self.hidden_tag = tag
+        if tag == self.hidden_tag:
+            self.depth += 1
         if tag in BLOCK_TAGS:
             self.parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in HIDDEN_TAGS:
-            self.hidden = False
+        if tag == self.hidden_tag:
+            self.depth -= 1
+            if not self.depth:
+                self.hidden_tag = None
         if tag in BLOCK_TAGS:
             self.parts.append("\n")
 
     def handle_data(self, data: str) -> None:
-        if not self.hidden:
+        if self.hidden_tag is None:
             self.parts.append(data)
 
 

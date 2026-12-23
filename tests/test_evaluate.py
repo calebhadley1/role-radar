@@ -1,6 +1,8 @@
 """Tests run offline against a fake Claude API."""
 
+import io
 import json
+from pathlib import Path
 
 import anthropic
 import httpx2
@@ -8,6 +10,7 @@ import pytest
 
 from role_radar import cli, evaluate, storage
 from role_radar.models import FetchResult, Job
+from role_radar.sources import greenhouse
 
 CRITERIA = evaluate.Criteria(titles=["data engineer"], must_have=["Python"])
 
@@ -195,17 +198,72 @@ def test_unusable_api_stops_at_once(connection, status):
     assert len(fake.requests) == 1
 
 
-def test_repeated_failures_stop_the_run(connection):
+def test_repeated_api_errors_stop_the_run(connection):
     store(connection, *[job(str(n)) for n in range(8)])
     fake = FakeClaude(*[error(500) for _ in range(8)])
     assert evaluate.run(connection, CRITERIA, fake.client) == evaluate.MAX_CONSECUTIVE_FAILURES
     assert len(fake.requests) == evaluate.MAX_CONSECUTIVE_FAILURES
 
 
+def test_scattered_api_errors_do_not_stop_the_run(connection):
+    store(connection, *[job(str(n)) for n in range(12)])
+    fake = FakeClaude(*[response for _ in range(6) for response in (error(500), answer())])
+    assert evaluate.run(connection, CRITERIA, fake.client) == 6
+    assert len(fake.requests) == 12
+
+
+def test_unusable_answers_do_not_stop_the_run(connection):
+    store(connection, *[job(str(n)) for n in range(8)])
+    fake = FakeClaude(*[answer(stop_reason="refusal") for _ in range(7)])
+    assert evaluate.run(connection, CRITERIA, fake.client) == 7
+    assert len(verdicts(connection)) == 1
+
+
+def test_missing_credentials_stop_the_run(connection, monkeypatch, capsys):
+    store(connection, job("1"), job("2"))
+    client = FakeClaude().client
+
+    def no_credentials(**kwargs):
+        raise TypeError('"Could not resolve authentication method. Expected api_key."')
+
+    monkeypatch.setattr(client.messages, "parse", no_credentials)
+    assert evaluate.run(connection, CRITERIA, client) == 1
+    assert "STOPPED" in capsys.readouterr().out
+
+
+def test_other_type_errors_are_not_hidden(connection, monkeypatch):
+    store(connection, job("1"))
+    client = FakeClaude().client
+
+    def broken(**kwargs):
+        raise TypeError("unexpected keyword argument")
+
+    monkeypatch.setattr(client.messages, "parse", broken)
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        evaluate.run(connection, CRITERIA, client)
+
+
+def test_omitted_criteria_are_left_out_of_the_instructions(connection):
+    store(connection, job("1"))
+    fake = FakeClaude()
+    evaluate.run(connection, CRITERIA, fake.client)
+    sent = json.loads(fake.requests[0]["system"].split("Criteria:\n")[1])
+    assert "location" not in sent
+    assert "minimum_salary" not in sent
+
+
+def test_unedited_template_is_rejected():
+    template = Path(__file__).parent.parent / "criteria.example.yaml"
+    with pytest.raises(ValueError, match="placeholder"):
+        evaluate.load_criteria(template)
+
+
 @pytest.mark.parametrize(
     "text",
     [
         "",
+        "titles: [a]\nexclude: ['<dealbreaker>']\n",
+        "titles: [a]\nlocation: {cities: [' <city> ']}\n",
         "titles: []\n",
         "titles: ['-']\n",
         "titles: [a]\nmust_hvae: [b]\n",
@@ -231,6 +289,30 @@ def test_evaluate_command(tmp_path, monkeypatch, response, code):
     fake = FakeClaude(response)
     monkeypatch.setattr(cli.anthropic, "Anthropic", lambda: fake.client)
     assert cli.main(["evaluate", "--criteria", "criteria.yaml", "--db", "x.db"]) == code
+
+
+def test_console_that_cannot_show_a_character_does_not_end_the_run(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "criteria.yaml").write_text("titles: [data engineer]\n", encoding="utf-8")
+    connection = storage.connect(tmp_path / "x.db")
+    store(connection, job("1", "Data Engineer \u2603"))
+    connection.close()
+    fake = FakeClaude()
+    monkeypatch.setattr(cli.anthropic, "Anthropic", lambda: fake.client)
+    console = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr(cli.sys, "stdout", console)
+    assert cli.main(["evaluate", "--criteria", "criteria.yaml", "--db", "x.db"]) == 0
+    console.flush()
+    assert b"Data Engineer ?" in console.buffer.getvalue()
+
+
+def test_elements_hidden_from_readers_are_dropped():
+    content = (
+        '<p>Visible</p><div style="DISPLAY: none"><div>one</div>two</div>'
+        '<span hidden>three</span><p style="visibility:hidden">four</p>'
+        "<img hidden><p>After</p>"
+    )
+    assert greenhouse.html_to_text(content) == "Visible\nAfter"
 
 
 def test_env_file_fills_only_unset_values(tmp_path, monkeypatch):
