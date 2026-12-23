@@ -9,14 +9,14 @@ matches already announced, so each job is announced once.
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Self
 
-from role_radar.models import FetchResult, Match, StoredJob, hash_raw
+from role_radar.models.jobs import FetchResult, Match, StoredJob, hash_raw
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -101,7 +101,7 @@ class Store:
         self._connection.close()
 
     @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
+    def _transaction(self) -> Generator[sqlite3.Connection]:
         """Commit on success, and undo everything on an error."""
         try:
             with self._connection:

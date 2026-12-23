@@ -5,7 +5,7 @@ not know which vendor they use. Their text is logged, so it must not hold secret
 """
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from role_radar.text import printable
@@ -40,7 +40,7 @@ class FailureGuard:
         self._in_a_row = 0
 
     @contextmanager
-    def attempt(self, label: str) -> Iterator[None]:
+    def attempt(self, label: str) -> Generator[None]:
         try:
             yield
         except ItemFailed as error:

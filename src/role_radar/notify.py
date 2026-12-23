@@ -4,9 +4,9 @@ import logging
 import time
 from dataclasses import dataclass
 
-from role_radar.criteria import recent
-from role_radar.discord import DiscordChannel
+from role_radar.channels.discord import DiscordChannel
 from role_radar.failures import FailureGuard
+from role_radar.models.criteria import Criteria
 from role_radar.storage import Store
 
 logger = logging.getLogger(__name__)
@@ -29,12 +29,12 @@ class Notifier:
         self,
         store: Store,
         channel: DiscordChannel,
-        max_posting_age_days: int | None = None,
+        criteria: Criteria,
         pause: float = PAUSE_SECONDS,
     ) -> None:
         self._store = store
         self._channel = channel
-        self._max_posting_age_days = max_posting_age_days
+        self._criteria = criteria
         self._pause = pause
 
     def run(self) -> NotifySummary:
@@ -43,7 +43,7 @@ class Notifier:
         A match is recorded once it has been sent, so a failed one is sent on the next run.
         """
         unsent = self._store.unnotified_matches()
-        matches = recent(unsent, self._max_posting_age_days)
+        matches = [match for match in unsent if self._criteria.is_recent(match)]
         sent = 0
         guard = FailureGuard()
         for index, match in enumerate(matches):

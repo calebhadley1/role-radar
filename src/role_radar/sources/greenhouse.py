@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 
 from role_radar.failures import ItemFailed
-from role_radar.models import FetchResult, Job
+from role_radar.models.jobs import FetchResult, Job
 
 API = "https://boards-api.greenhouse.io/v1/boards/{board}/jobs"
 BOARD_NAME = re.compile(r"[A-Za-z0-9_-]+")

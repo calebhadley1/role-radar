@@ -6,8 +6,10 @@ import httpx
 import pytest
 
 from role_radar import app, cli
+from role_radar.config import load_config
 from role_radar.failures import ItemFailed
-from role_radar.ingest import Companies, Ingestor, load_companies
+from role_radar.ingest import Ingestor
+from role_radar.models.companies import Companies
 from role_radar.sources import SOURCES, greenhouse
 from role_radar.storage import Counts, StorageError
 
@@ -39,7 +41,7 @@ def fetch(board, client):
 
 def ingest(db, boards, client):
     sources = {"greenhouse": greenhouse.GreenhouseSource(client)}
-    return Ingestor(db, sources, pause=0).run(boards).failed
+    return Ingestor(db, sources, pause=0).run(Companies(greenhouse=boards)).failed
 
 
 def ingest_once(db, jobs):
@@ -96,7 +98,7 @@ def test_unparseable_posting_is_skipped_but_not_closed(db):
 
 def test_failed_board_leaves_stored_jobs_open(db, connection):
     ingest_once(db, [posting(1)])
-    failures = ingest(db, [("greenhouse", "example")], client_returning([], 404))
+    failures = ingest(db, ["example"], client_returning([], 404))
     assert failures == 1
     closed = connection.execute("SELECT closed_at FROM jobs").fetchone()[0]
     assert closed is None
@@ -111,14 +113,14 @@ def test_storage_error_does_not_stop_later_boards(db, connection, monkeypatch):
         return save(source, board, result)
 
     monkeypatch.setattr(db, "save_board", failing_save)
-    boards = [("greenhouse", "one"), ("greenhouse", "two")]
+    boards = ["one", "two"]
     assert ingest(db, boards, client_returning([posting(1)])) == 1
     assert connection.execute("SELECT board FROM jobs").fetchall() == [("two",)]
 
 
 def test_board_that_cannot_be_stored_is_reported_and_undone(db, connection, log):
     connection.execute("DROP TABLE postings")
-    assert ingest(db, [("greenhouse", "one")], client_returning([posting(1)])) == 1
+    assert ingest(db, ["one"], client_returning([posting(1)])) == 1
     assert "greenhouse/one: FAILED: could not store" in log()
     assert connection.execute("SELECT * FROM jobs").fetchall() == []
 
@@ -133,7 +135,7 @@ def test_bad_posting_is_skipped_and_the_rest_are_stored(db, connection, bad):
     body = json.dumps({"jobs": [{**posting(1), **bad}, posting(2)]})
     transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body.encode()))
     client = httpx.Client(transport=transport)
-    assert ingest(db, [("greenhouse", "example")], client) == 1
+    assert ingest(db, ["example"], client) == 1
     rows = connection.execute(
         "SELECT external_id, title, description, closed_at FROM jobs ORDER BY external_id"
     ).fetchall()
@@ -149,7 +151,7 @@ def test_malformed_response_fails_the_board_and_closes_nothing(db, connection, b
     ingest_once(db, [posting(1)])
     transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body.encode()))
     client = httpx.Client(transport=transport)
-    assert ingest(db, [("greenhouse", "example")], client) == 1
+    assert ingest(db, ["example"], client) == 1
     assert connection.execute("SELECT closed_at FROM jobs").fetchone()[0] is None
 
 
@@ -172,11 +174,11 @@ def test_reverted_posting_is_the_latest_raw_version(db, connection):
         ("greenhouse:\n  - one\ngreenhouse:\n  - two\n", "duplicate key"),
     ],
 )
-def test_load_companies_rejects_bad_files(tmp_path, text, message):
+def test_companies_file_rejects_bad_files(tmp_path, text, message):
     path = tmp_path / "companies.yaml"
     path.write_text(text, encoding="utf-8")
     with pytest.raises(ValueError, match=message):
-        load_companies(path)
+        load_config(path, Companies)
 
 
 def test_missing_companies_file_exits_with_2(tmp_path, capsys):
@@ -216,7 +218,7 @@ def test_missing_content_keeps_the_stored_description(db, connection, missing):
     if missing:
         del broken["content"]
     client = client_returning([broken, posting(2)])
-    assert ingest(db, [("greenhouse", "example")], client) == 1
+    assert ingest(db, ["example"], client) == 1
     stored = connection.execute("SELECT description FROM jobs WHERE external_id = '1'")
     assert stored.fetchone()[0] == "Build & run pipelines.\nPython"
 
@@ -262,11 +264,11 @@ def test_client_error_is_not_retried(monkeypatch):
 
 
 @pytest.mark.parametrize("entry", ["", '""', "123"])
-def test_load_companies_rejects_bad_board_names(tmp_path, entry):
+def test_companies_file_rejects_bad_board_names(tmp_path, entry):
     path = tmp_path / "companies.yaml"
     path.write_text(f"greenhouse:\n  - {entry}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="valid string|at least 1 character"):
-        load_companies(path)
+        load_config(path, Companies)
 
 
 def test_board_name_cannot_alter_the_url():
@@ -274,13 +276,13 @@ def test_board_name_cannot_alter_the_url():
         fetch("../other", client_returning([]))
 
 
-def test_load_companies(tmp_path):
+def test_companies_file(tmp_path):
     path = tmp_path / "companies.yaml"
     path.write_text("greenhouse:\n  - one\n  - two\n", encoding="utf-8")
-    assert load_companies(path) == [("greenhouse", "one"), ("greenhouse", "two")]
+    assert load_config(path, Companies).boards() == [("greenhouse", "one"), ("greenhouse", "two")]
     path.write_text("unknown:\n  - one\n", encoding="utf-8")
     with pytest.raises(ValueError):
-        load_companies(path)
+        load_config(path, Companies)
 
 
 def test_every_source_can_be_configured():
@@ -299,11 +301,11 @@ def test_board_fails_when_no_posting_can_be_parsed(db):
     ingest_once(db, [posting(1)])
     renamed = posting(1)
     renamed["name"] = renamed.pop("title")
-    assert ingest(db, [("greenhouse", "example")], client_returning([renamed])) == 1
+    assert ingest(db, ["example"], client_returning([renamed])) == 1
 
 
 def test_empty_board_is_not_a_failure(db):
-    assert ingest(db, [("greenhouse", "example")], client_returning([])) == 0
+    assert ingest(db, ["example"], client_returning([])) == 0
 
 
 @pytest.mark.parametrize("bad_entry", [None, "text", {"title": "No ID"}])
@@ -317,7 +319,7 @@ def test_entry_without_id_is_skipped_and_closes_nothing(db, bad_entry):
 
 
 def test_bad_entry_does_not_stop_later_boards(db):
-    boards = [("greenhouse", "one"), ("greenhouse", "two")]
+    boards = ["one", "two"]
     assert ingest(db, boards, client_returning([None])) == 2
 
 
@@ -339,7 +341,7 @@ def test_malformed_yaml_is_reported_without_a_traceback(tmp_path, capsys):
 @pytest.mark.parametrize("others", [[], [posting(1)]], ids=["all-skipped", "some-skipped"])
 def test_skipped_posting_cannot_add_lines_or_escape_codes(db, log, others):
     bad = posting(2, id="2\nFORGED\x1b[2J", title="")
-    ingest(db, [("greenhouse", "example")], client_returning([*others, bad]))
+    ingest(db, ["example"], client_returning([*others, bad]))
     out = log()
     assert "\x1b" not in out
     assert "\nFORGED" not in out

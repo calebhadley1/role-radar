@@ -4,9 +4,10 @@ import json
 
 import anthropic
 
-from role_radar.criteria import Criteria
 from role_radar.failures import ItemFailed, ServiceFailed, ServiceUnusable
-from role_radar.models import StoredJob, Verdict
+from role_radar.models.criteria import Criteria
+from role_radar.models.jobs import StoredJob
+from role_radar.models.verdict import Verdict
 
 MODEL = "claude-haiku-5-5"
 EFFORT = "medium"
@@ -35,12 +36,6 @@ Criteria:
 """
 
 
-def _stated(values: dict) -> dict:
-    """Drop unset values and empty lists, which place no restriction."""
-    nested = {k: _stated(v) if isinstance(v, dict) else v for k, v in values.items()}
-    return {k: v for k, v in nested.items() if v not in (None, [], {})}
-
-
 def _rejects_posting(error: anthropic.AnthropicError) -> bool:
     """True if the API refused this posting's size or content, rather than failing any request."""
     if not isinstance(error, anthropic.APIStatusError):
@@ -58,9 +53,7 @@ class ClaudeJudge:
 
     def __init__(self, client: anthropic.Anthropic, criteria: Criteria) -> None:
         self._client = client
-        self._system = INSTRUCTIONS + json.dumps(
-            _stated(criteria.model_dump(exclude={"max_posting_age_days"})), indent=2
-        )
+        self._system = INSTRUCTIONS + json.dumps(criteria.restrictions(), indent=2)
 
     def judge(self, job: StoredJob) -> Verdict:
         try:

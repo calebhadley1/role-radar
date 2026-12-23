@@ -9,11 +9,13 @@ import anthropic
 import httpx2
 import pytest
 
-from role_radar import app, claude, cli
-from role_radar.criteria import Criteria, load_criteria, title_matches
+from role_radar import app, cli
+from role_radar.config import load_config
 from role_radar.evaluate import Evaluator
 from role_radar.failures import MAX_CONSECUTIVE_FAILURES
-from role_radar.models import FetchResult, Job
+from role_radar.judges import claude
+from role_radar.models.criteria import Criteria
+from role_radar.models.jobs import FetchResult, Job
 from role_radar.sources import greenhouse
 from role_radar.storage import Store
 
@@ -100,12 +102,12 @@ def verdicts(connection) -> list[tuple]:
     ],
 )
 def test_title_filter(title, expected):
-    assert title_matches(title, ["data engineer"]) is expected
+    assert Criteria(titles=["data engineer"]).wants_title(title) is expected
 
 
 def test_title_filter_keeps_language_symbols():
-    assert not title_matches("C Developer", ["c++ developer"])
-    assert title_matches("C++ Developer", ["c++ developer"])
+    assert not Criteria(titles=["c++ developer"]).wants_title("C Developer")
+    assert Criteria(titles=["c++ developer"]).wants_title("C++ Developer")
 
 
 def test_match_is_stored_and_printed(db, connection, log):
@@ -287,7 +289,7 @@ def test_omitted_criteria_are_left_out_of_the_instructions(db):
 def test_unedited_template_is_rejected():
     template = Path(__file__).parent.parent / "criteria.example.yaml"
     with pytest.raises(ValueError, match="placeholder"):
-        load_criteria(template)
+        load_config(template, Criteria)
 
 
 @pytest.mark.parametrize(
@@ -438,11 +440,11 @@ def test_limited_run_judges_the_newest_job(db, connection):
 
 
 def test_leading_dot_is_part_of_a_title_word():
-    assert not title_matches("Developer, Net Revenue", [".NET developer"])
-    assert title_matches(".NET Developer", [".NET developer"])
-    assert title_matches("ASP.NET Developer", [".NET developer"])
-    assert title_matches("Sr.Engineer", ["engineer"])
-    assert title_matches("Engineer ...Python", ["python engineer"])
+    assert not Criteria(titles=[".NET developer"]).wants_title("Developer, Net Revenue")
+    assert Criteria(titles=[".NET developer"]).wants_title(".NET Developer")
+    assert Criteria(titles=[".NET developer"]).wants_title("ASP.NET Developer")
+    assert Criteria(titles=["engineer"]).wants_title("Sr.Engineer")
+    assert Criteria(titles=["python engineer"]).wants_title("Engineer ...Python")
 
 
 def test_hidden_paragraph_ends_at_a_following_block():

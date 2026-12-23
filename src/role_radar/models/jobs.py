@@ -3,9 +3,10 @@
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from role_radar.text import printable
 
@@ -76,17 +77,15 @@ class StoredJob:
         """Names the job in printed output."""
         return f"{self.source}/{self.board} job {printable(self.external_id)}"
 
+    @property
+    def listed_at(self) -> datetime:
+        """When it was posted, or first seen if it has no posting date."""
+        return datetime.fromisoformat(self.posted_at or self.first_seen_at)
+
 
 @dataclass(frozen=True)
 class Match(StoredJob):
     """A stored job that fits the criteria, with its verdict."""
 
     score: int
-    reason: str
-
-
-# Whether one job fits the criteria. Claude is sent this schema, which would include a docstring.
-class Verdict(BaseModel):
-    match: bool
-    score: int = Field(ge=0, le=100)
     reason: str
