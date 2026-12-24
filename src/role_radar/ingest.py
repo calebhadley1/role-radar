@@ -18,10 +18,15 @@ PAUSE_SECONDS = 1.0
 
 @dataclass(frozen=True)
 class IngestSummary:
-    """How many boards were tried, and how many had any failure."""
+    """How many boards were tried, how many jobs were new, and which boards had any failure."""
 
     boards: int
-    failed: int
+    new: int
+    failed_boards: tuple[str, ...]
+
+    @property
+    def failed(self) -> int:
+        return len(self.failed_boards)
 
 
 class Ingestor:
@@ -39,21 +44,24 @@ class Ingestor:
         some unparseable postings is stored, but still counts as a failure.
         """
         boards = companies.boards()
-        failed = 0
+        new = 0
+        failed: list[str] = []
         for index, (source, board) in enumerate(boards):
             if index:
                 time.sleep(self._pause)
             try:
-                skipped = self._ingest(source, board)
+                board_new, skipped = self._ingest(source, board)
             except ItemFailed as error:
                 logger.error(f"{source}/{board}: FAILED: {printable(str(error))}")
-                failed += 1
+                failed.append(f"{source}/{board}")
             else:
-                failed += bool(skipped)
-        return IngestSummary(boards=len(boards), failed=failed)
+                new += board_new
+                if skipped:
+                    failed.append(f"{source}/{board}")
+        return IngestSummary(boards=len(boards), new=new, failed_boards=tuple(failed))
 
-    def _ingest(self, source: str, board: str) -> int:
-        """Fetch and store one board. Returns the number of postings skipped."""
+    def _ingest(self, source: str, board: str) -> tuple[int, int]:
+        """Fetch and store one board. Returns how many jobs were new and how many were skipped."""
         result = self._sources[source].fetch(board)
         if result.errors and not result.jobs:
             raise ItemFailed(
@@ -70,4 +78,4 @@ class Ingestor:
         )
         for message in result.errors:
             logger.warning(f"  skipped {printable(message)}")
-        return len(result.errors)
+        return counts.new, len(result.errors)

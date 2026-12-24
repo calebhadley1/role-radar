@@ -26,3 +26,13 @@ jobs:
       - run: ruff format --check .
       - run: pyright
       - run: pytest
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t role-radar .
+      - run: docker run --rm role-radar --help
+      # Without settings, the default command has to start and then say what is missing.
+      - run: docker run --rm role-radar | grep DISCORD_WEBHOOK_URL
