@@ -67,11 +67,11 @@ Then stop running role-radar anywhere else. Two copies pay for the same evaluati
 
 ## Is it working?
 
-Every run ends with one Discord message, even when nothing matched:
+Every run ends with one Discord message, even when nothing matched or a config file is invalid:
 
 > Run finished: 412 new jobs, 9 evaluated, 2 sent. Problems: 1 board had problems (ashby/example).
 
-**No message for a day means the run did not finish.** Nothing else will tell you, because Fly does not send alerts. The machine may not have started, a setting may be missing or invalid, it may have run out of memory, or it could not reach Discord. Start with:
+**No message for a day means the run did not finish.** Nothing else will tell you, because Fly does not send alerts. The machine may not have started, the webhook URL may be missing or wrong, it may have run out of memory, or it could not reach Discord. Start with:
 
 - `fly machine list` for the machine's ID and state, and `fly machine status <id>` for its recent starts and exits.
 - **Search logs in Grafana** in the Fly dashboard, which keeps 7 days.

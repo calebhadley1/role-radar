@@ -8,10 +8,8 @@ import httpx2
 import pytest
 
 from role_radar import app, cli
-from role_radar.evaluate import EvaluateSummary
-from role_radar.ingest import IngestSummary
 from role_radar.judges import claude
-from role_radar.notify import NotifySummary
+from role_radar.models.summaries import EvaluateSummary, IngestSummary, NotifySummary
 from role_radar.run import MAX_BOARDS_NAMED, RunSummary
 
 WEBHOOK = "https://discord.example/api/webhooks/1/secret-token"
@@ -119,10 +117,10 @@ def test_crashed_stage_is_reported_and_does_not_stop_the_rest(world, monkeypatch
     assert "RuntimeError: bug" in capsys.readouterr().out
 
 
-def test_unusable_claude_api_is_reported(world):
+def test_evaluation_that_gives_up_early_says_how_many_were_not_tried(world):
     world.claude_status = 401
     assert cli.main(ARGS) == 1
-    assert "0 evaluated, 0 sent. Problems: 1 evaluation failed." in world.messages[-1]
+    assert "0 evaluated, 0 sent. Problems: 1 evaluation failed, 1 not tried." in world.messages[-1]
 
 
 def test_status_that_cannot_be_sent_fails_the_run(world, capsys):
@@ -140,13 +138,32 @@ def test_missing_config_stops_the_run_before_any_stage(world, tmp_path, capsys, 
     assert cli.main(ARGS) == 2
     assert f"{missing} not found" in capsys.readouterr().out
     assert not (tmp_path / "x.db").exists()
+    assert len(world.messages) == 1
+    assert "Run could not start" in world.messages[0]
+
+
+@pytest.mark.parametrize("name", ["companies.yaml", "criteria.yaml"])
+def test_invalid_config_is_reported_without_quoting_it(world, tmp_path, capsys, name):
+    (tmp_path / name).write_text("private-detail: [x]\n", encoding="utf-8")
+    assert cli.main(ARGS) == 2
+    assert "private-detail" in capsys.readouterr().out
+    assert len(world.messages) == 1
+    assert "Run could not start" in world.messages[0]
+    assert "private" not in world.messages[0]
+
+
+def test_bad_config_still_exits_with_2_when_discord_is_down(world, tmp_path, capsys):
+    (tmp_path / "criteria.yaml").unlink()
+    world.discord_status = 404
+    assert cli.main(ARGS) == 2
+    assert "criteria.yaml not found" in capsys.readouterr().out
 
 
 def test_status_names_only_the_first_failed_boards():
     boards = tuple(f"ashby/b{number}" for number in range(MAX_BOARDS_NAMED + 2))
     summary = RunSummary(
         ingest=IngestSummary(boards=20, new=1, failed_boards=boards),
-        evaluate=EvaluateSummary(evaluated=0, matched=0, failed=0),
+        evaluate=EvaluateSummary(evaluated=0, matched=0, failed=0, not_tried=0),
         notify=NotifySummary(sent=0, failed=1, not_tried=3, too_old=0),
     )
     text = summary.describe()

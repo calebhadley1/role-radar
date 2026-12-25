@@ -2,9 +2,7 @@
 
 from dataclasses import dataclass
 
-from role_radar.evaluate import EvaluateSummary
-from role_radar.ingest import IngestSummary
-from role_radar.notify import NotifySummary
+from role_radar.models.summaries import EvaluateSummary, IngestSummary, NotifySummary
 
 # Enough to act on. The log has the rest.
 MAX_BOARDS_NAMED = 10
@@ -35,7 +33,10 @@ class RunSummary:
         if self.evaluate is None:
             problems.append("evaluate crashed")
         elif self.evaluate.failed:
-            problems.append(f"{_count(self.evaluate.failed, 'evaluation')} failed")
+            problems.append(
+                f"{_count(self.evaluate.failed, 'evaluation')} failed, "
+                f"{self.evaluate.not_tried} not tried"
+            )
         if self.notify is None:
             problems.append("notify crashed")
         elif self.notify.failed:

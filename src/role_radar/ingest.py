@@ -3,10 +3,10 @@
 import logging
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
 
 from role_radar.failures import ItemFailed
 from role_radar.models.companies import Companies
+from role_radar.models.summaries import IngestSummary
 from role_radar.sources import JobSource
 from role_radar.storage import StorageError, Store
 from role_radar.text import printable
@@ -14,19 +14,6 @@ from role_radar.text import printable
 logger = logging.getLogger(__name__)
 
 PAUSE_SECONDS = 1.0
-
-
-@dataclass(frozen=True)
-class IngestSummary:
-    """How many boards were tried, how many jobs were new, and which boards had any failure."""
-
-    boards: int
-    new: int
-    failed_boards: tuple[str, ...]
-
-    @property
-    def failed(self) -> int:
-        return len(self.failed_boards)
 
 
 class Ingestor:

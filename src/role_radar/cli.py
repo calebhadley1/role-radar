@@ -71,8 +71,17 @@ def _notify(args: argparse.Namespace) -> int:
 def _run(args: argparse.Namespace) -> int:
     _load_env_file()
     webhook_url = _webhook_url()
-    companies = _read(args.companies, Companies, "companies.example.yaml")
-    criteria = _read(args.criteria, Criteria, "criteria.example.yaml")
+    try:
+        companies = _read(args.companies, Companies, "companies.example.yaml")
+        criteria = _read(args.criteria, Criteria, "criteria.example.yaml")
+    except UsageError:
+        # Without the reason, which can quote the private files.
+        app.post_status(
+            webhook_url,
+            "Run could not start: the companies or criteria file is missing or invalid. "
+            "The log says why.",
+        )
+        raise
     return app.run(args.db, companies, criteria, webhook_url)
 
 

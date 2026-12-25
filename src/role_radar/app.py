@@ -12,13 +12,14 @@ import anthropic
 import httpx
 
 from role_radar.channels.discord import DiscordChannel
-from role_radar.evaluate import EvaluateSummary, Evaluator
+from role_radar.evaluate import Evaluator
 from role_radar.failures import FailureGuard
-from role_radar.ingest import Ingestor, IngestSummary
+from role_radar.ingest import Ingestor
 from role_radar.judges.claude import ClaudeJudge
 from role_radar.models.companies import Companies
 from role_radar.models.criteria import Criteria
-from role_radar.notify import Notifier, NotifySummary
+from role_radar.models.summaries import EvaluateSummary, IngestSummary, NotifySummary
+from role_radar.notify import Notifier
 from role_radar.run import RunSummary
 from role_radar.sources import SOURCES
 from role_radar.storage import Store
@@ -50,6 +51,14 @@ def notify(db: Path, criteria: Criteria, webhook_url: str) -> NotifySummary:
         return Notifier(store, channel, criteria).run()
 
 
+def post_status(webhook_url: str, text: str) -> int:
+    """Post one line to Discord. A failure is logged, and counted in the result."""
+    guard = FailureGuard()
+    with _http_client() as client, guard.attempt("status message"):
+        DiscordChannel(client, webhook_url).send_status(text)
+    return guard.failures
+
+
 def _attempt[Summary](stage: str, run_stage: Callable[[], Summary]) -> Summary | None:
     """Run one stage. A crash is logged and gives None, so that it does not stop the next stage."""
     try:
@@ -70,7 +79,4 @@ def run(db: Path, companies: Companies, criteria: Criteria, webhook_url: str) ->
         notify=_attempt("notify", lambda: notify(db, criteria, webhook_url)),
     )
     logger.info(summary.describe())
-    guard = FailureGuard()
-    with _http_client() as client, guard.attempt("status message"):
-        DiscordChannel(client, webhook_url).send_status(summary.describe())
-    return len(summary.problems) + guard.failures
+    return len(summary.problems) + post_status(webhook_url, summary.describe())
