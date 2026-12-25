@@ -2,26 +2,16 @@
 
 import logging
 import time
-from dataclasses import dataclass
 
 from role_radar.channels.discord import DiscordChannel
 from role_radar.failures import FailureGuard
 from role_radar.models.criteria import Criteria
+from role_radar.models.summaries import NotifySummary
 from role_radar.storage import Store
 
 logger = logging.getLogger(__name__)
 
 PAUSE_SECONDS = 1.0
-
-
-@dataclass(frozen=True)
-class NotifySummary:
-    """What happened to the matches waiting to be announced in one run."""
-
-    sent: int
-    failed: int
-    not_tried: int
-    too_old: int
 
 
 class Notifier:

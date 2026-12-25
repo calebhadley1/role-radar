@@ -43,6 +43,13 @@ def _read[Model: BaseModel](path: Path, model: type[Model], template: str) -> Mo
         raise UsageError(str(error)) from error
 
 
+def _webhook_url() -> str:
+    url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    if not url.startswith("https://"):
+        raise UsageError("Set DISCORD_WEBHOOK_URL in .env to your channel's https:// webhook URL.")
+    return url
+
+
 def _ingest(args: argparse.Namespace) -> int:
     companies = _read(args.companies, Companies, "companies.example.yaml")
     return app.ingest(args.db, companies).failed
@@ -56,11 +63,26 @@ def _evaluate(args: argparse.Namespace) -> int:
 
 def _notify(args: argparse.Namespace) -> int:
     _load_env_file()
-    webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
-    if not webhook_url.startswith("https://"):
-        raise UsageError("Set DISCORD_WEBHOOK_URL in .env to your channel's https:// webhook URL.")
+    webhook_url = _webhook_url()
     criteria = _read(args.criteria, Criteria, "criteria.example.yaml")
     return app.notify(args.db, criteria, webhook_url).failed
+
+
+def _run(args: argparse.Namespace) -> int:
+    _load_env_file()
+    webhook_url = _webhook_url()
+    try:
+        companies = _read(args.companies, Companies, "companies.example.yaml")
+        criteria = _read(args.criteria, Criteria, "criteria.example.yaml")
+    except UsageError:
+        # Without the reason, which can quote the private files.
+        app.post_status(
+            webhook_url,
+            "Run could not start: the companies or criteria file is missing or invalid. "
+            "The log says why.",
+        )
+        raise
+    return app.run(args.db, companies, criteria, webhook_url)
 
 
 def _log_to_console() -> None:
@@ -78,7 +100,6 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
 
     ingest_parser = commands.add_parser("ingest", help="fetch jobs and store them")
-    ingest_parser.add_argument("--companies", type=Path, default=Path("private/companies.yaml"))
     ingest_parser.set_defaults(handler=_ingest)
 
     evaluate_parser = commands.add_parser("evaluate", help="judge stored jobs with Claude")
@@ -88,9 +109,14 @@ def main(argv: list[str] | None = None) -> int:
     notify_parser = commands.add_parser("notify", help="send new matches to Discord")
     notify_parser.set_defaults(handler=_notify)
 
-    for command in (evaluate_parser, notify_parser):
+    run_parser = commands.add_parser("run", help="ingest, evaluate and notify, then post a status")
+    run_parser.set_defaults(handler=_run)
+
+    for command in (ingest_parser, run_parser):
+        command.add_argument("--companies", type=Path, default=Path("private/companies.yaml"))
+    for command in (evaluate_parser, notify_parser, run_parser):
         command.add_argument("--criteria", type=Path, default=Path("private/criteria.yaml"))
-    for command in (ingest_parser, evaluate_parser, notify_parser):
+    for command in (ingest_parser, evaluate_parser, notify_parser, run_parser):
         command.add_argument("--db", type=Path, default=Path("data/role_radar.db"))
     args = parser.parse_args(argv)
 

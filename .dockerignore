@@ -1,0 +1,7 @@
+# Send only what the image needs, so .env, private/ and data/ can never end up in it.
+*
+!Dockerfile
+!pyproject.toml
+!README.md
+!src
+**/__pycache__

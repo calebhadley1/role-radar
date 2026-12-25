@@ -12,7 +12,8 @@ from role_radar.channels import discord
 from role_radar.failures import MAX_CONSECUTIVE_FAILURES
 from role_radar.models.criteria import Criteria
 from role_radar.models.jobs import FetchResult, Job, Match
-from role_radar.notify import Notifier, NotifySummary
+from role_radar.models.summaries import NotifySummary
+from role_radar.notify import Notifier
 from role_radar.storage import Store
 
 WEBHOOK = "https://discord.example/api/webhooks/1/secret-token"

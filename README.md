@@ -2,7 +2,7 @@
 
 A job-search pipeline that ingests new postings daily, evaluates them with Claude against criteria you choose, and notifies you about the matches.
 
-**Status:** ingestion from Greenhouse and Ashby, evaluation with Claude and Discord notifications work. Daily scheduling is not set up yet.
+**Status:** ingestion from Greenhouse and Ashby, evaluation with Claude and Discord notifications work. To run it daily, see [Running daily on Fly.io](docs/deployment.md).
 
 ## Goal
 
@@ -52,6 +52,14 @@ To get matches on Discord, [create a webhook](https://support.discord.com/hc/en-
 
 Each open match that is not older than `max_posting_age_days` (if set) is sent once, best score first, one message per job, so the first run can send many. A match that fails to send is tried again on the next run. A job is not announced again if its posting changes. Anyone with the webhook URL can post to your channel, so keep it private.
 
+To do all three in order, as a daily run does:
+
+```powershell
+.\.venv\Scripts\role-radar.exe run
+```
+
+A stage that fails does not stop the next one. The run ends by posting a one-line status to the same Discord channel, whether or not anything matched.
+
 Run the tests with:
 
 ```powershell
@@ -69,6 +77,7 @@ Run the tests with:
 ## Design notes
 
 - [Job source options](docs/job-sources.md): why ingestion uses Greenhouse and Ashby, and what to add later.
+- [Running daily on Fly.io](docs/deployment.md): setting it up, checking on it and changing it.
 
 ## Roadmap
 

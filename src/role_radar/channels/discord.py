@@ -1,4 +1,4 @@
-"""Post matches to a Discord webhook."""
+"""Post matches and run status to a Discord webhook."""
 
 import re
 import time
@@ -20,6 +20,8 @@ WEBHOOK_FAILURES = {401, 404, 429}
 CONNECT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
 # Discord's flag for not expanding links into previews.
 SUPPRESS_EMBEDS = 4
+# Under Discord's limit of 2000.
+MAX_STATUS_LENGTH = 1900
 
 
 def _plain(text: str, limit: int) -> str:
@@ -69,8 +71,15 @@ class DiscordChannel:
         self._webhook_url = webhook_url
 
     def send(self, match: Match) -> None:
+        self._deliver(format_match(match))
+
+    def send_status(self, text: str) -> None:
+        self._deliver(_plain(text, MAX_STATUS_LENGTH))
+
+    def _deliver(self, content: str) -> None:
+        """Send one message, reporting errors as the exceptions in failures.py."""
         try:
-            self._post(format_match(match))
+            self._post(content)
         except httpx.HTTPStatusError as error:
             status = error.response.status_code
             if status in WEBHOOK_FAILURES:

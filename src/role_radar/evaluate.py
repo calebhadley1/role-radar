@@ -1,24 +1,15 @@
 """Judge stored jobs against the owner's criteria."""
 
 import logging
-from dataclasses import dataclass
 
 from role_radar.failures import FailureGuard
 from role_radar.judges.claude import ClaudeJudge
 from role_radar.models.criteria import Criteria
+from role_radar.models.summaries import EvaluateSummary
 from role_radar.storage import Store
 from role_radar.text import printable
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class EvaluateSummary:
-    """How many jobs were judged, matched and failed in one run."""
-
-    evaluated: int
-    matched: int
-    failed: int
 
 
 class Evaluator:
@@ -62,5 +53,14 @@ class Evaluator:
                     )
             if guard.stopped:
                 break
-        logger.info(f"{evaluated} evaluated, {matches} matched, {guard.failures} failed")
-        return EvaluateSummary(evaluated=evaluated, matched=matches, failed=guard.failures)
+        summary = EvaluateSummary(
+            evaluated=evaluated,
+            matched=matches,
+            failed=guard.failures,
+            not_tried=len(selected) - evaluated - guard.failures,
+        )
+        logger.info(
+            f"{summary.evaluated} evaluated, {summary.matched} matched, "
+            f"{summary.failed} failed, {summary.not_tried} not tried"
+        )
+        return summary
