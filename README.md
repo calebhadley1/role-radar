@@ -1,98 +1,120 @@
 # role-radar
 
-A job-search pipeline that ingests new postings daily, evaluates them with Claude against criteria you choose, and notifies you about the matches.
+[![CI](https://github.com/calebhadley1/role-radar/actions/workflows/ci.yml/badge.svg)](https://github.com/calebhadley1/role-radar/actions/workflows/ci.yml)
 
-**Status:** ingestion from Greenhouse and Ashby, evaluation with Claude and Discord notifications work. To run it daily, see [Running daily on Fly.io](docs/deployment.md).
+An unattended pipeline that reads hundreds of company job boards every day, uses Claude to judge each relevant posting against my criteria, and sends the matches to Discord. I built it for my own job search, and it is deployed on Fly.io.
 
-## Goal
+**Stack:** Python 3.12+ · Claude API (structured outputs) · SQLite · Pydantic · httpx · Docker · Fly.io · GitHub Actions · pytest, Ruff and Pyright
 
-1. **Ingest** jobs from job board APIs once a day.
-2. **Evaluate and filter** them with Claude. Titles, skills, location, salary and exclusions are all configurable.
-3. **Notify** you of matches on Discord.
+**First production run:** 302 job boards → 26,705 open jobs → 172 sent to Claude → 18 matches delivered, in under 12 minutes with no failures.
 
-## Quick start
+## How it works
 
-Requires Python 3.12 or newer. Commands are for PowerShell.
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-New-Item -ItemType Directory -Force private
-Copy-Item companies.example.yaml private\companies.yaml
+```mermaid
+flowchart LR
+    boards["Greenhouse and<br/>Ashby job boards"] --> ingest
+    subgraph run["Daily run"]
+        ingest["Ingest<br/>detect changes"] --> evaluate["Evaluate<br/>filter, then judge"] --> notify["Notify<br/>best match first"]
+    end
+    ingest <--> db[("SQLite")]
+    evaluate <--> db
+    notify <--> db
+    evaluate <--> claude["Claude API"]
+    notify --> discord["Discord"]
 ```
 
-Edit `private\companies.yaml` to list the companies you want to follow, then fetch their jobs:
+1. **Ingest** fetches every board, stores each posting, and works out which jobs are new, changed or closed.
+2. **Evaluate** applies cheap title and age filters first. Claude judges what is left and returns a match decision, a 0–100 score and a short reason.
+3. **Notify** posts each match once, then a one-line status for the whole run.
 
-```powershell
-.\.venv\Scripts\role-radar.exe ingest
-```
+A match looks like this (example data):
 
-Jobs are stored in `data/role_radar.db`. Each run reports new, changed, unchanged and closed jobs per company. A company that fails to load or store is reported and skipped. Postings that cannot be parsed are listed and skipped. Either case makes the command exit with status 1.
+> **88** · Senior Data Engineer<br>
+> Example Co · Remote, US<br>
+> Python and AWS pipeline work, open across the US, with a salary range above the minimum.<br>
+> `https://example.com/jobs/123`
 
-To have Claude judge the stored jobs, set your criteria and credentials:
+## Engineering highlights
 
-```powershell
-Copy-Item criteria.example.yaml private\criteria.yaml
-Copy-Item .env.example .env
-```
+- **Low LLM cost.** Local filters cut the first run's Claude calls by more than 99%. Verdicts are saved against a hash of the posting's content, so a job is judged again only if it changes.
+- **Failures stay contained.** A bad posting, board or stage does not stop the rest. Adapters translate vendor errors into three types (this item failed, the service failed, the service is unusable), and a shared guard uses them to decide whether to carry on or stop before wasting calls.
+- **Untrusted input is treated that way.** Postings are written by strangers, so they are kept apart from the model's instructions, and its answers are validated against a schema. Text sent to Discord is escaped so it cannot ping people or disguise links.
+- **Partial data does no damage.** Each board is saved in one transaction. A posting that cannot be parsed is never mistaken for a closed job.
+- **Safe to rerun.** Sent matches are recorded and failed ones are retried on the next run.
+- **Boundaries are enforced, not just described.** Lint rules restrict the Claude SDK, HTTP client and SQLite to the modules that own them, so a new job source is one adapter, one line to register it and one config field.
+- **Tested offline.** More than 200 test cases run against fake HTTP services, covering outages, rate limits, malformed responses and crashes. CI runs them on two Python versions, along with linting, format and type checks and an image build.
 
-Edit `private\criteria.yaml`. Then either sign in with `ant auth login` ([Anthropic CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)) or put an `ANTHROPIC_API_KEY` in `.env`. Try a few jobs first:
+## Design decisions
 
-```powershell
-.\.venv\Scripts\role-radar.exe evaluate --limit 20
-```
-
-Without `--limit`, every open job that passes the title filter, is not older than `max_posting_age_days` (if set) and has no verdict is sent to Claude Haiku 5.5, which is billed per use. A job is judged again only if its posting changes; editing your criteria does not rejudge jobs that already have a verdict. Matches are printed and all verdicts are saved in the database. Posting text is written by others and can try to raise its own score, so read a match before relying on it.
-
-To get matches on Discord, [create a webhook](https://support.discord.com/hc/en-us/articles/228383668) for a channel, put its URL in `.env` as `DISCORD_WEBHOOK_URL`, and run:
-
-```powershell
-.\.venv\Scripts\role-radar.exe notify
-```
-
-Each open match that is not older than `max_posting_age_days` (if set) is sent once, best score first, one message per job, so the first run can send many. A match that fails to send is tried again on the next run. A job is not announced again if its posting changes. Anyone with the webhook URL can post to your channel, so keep it private.
-
-To do all three in order, as a daily run does:
-
-```powershell
-.\.venv\Scripts\role-radar.exe run
-```
-
-A stage that fails does not stop the next one. The run ends by posting a one-line status to the same Discord channel, whether or not anything matched.
-
-Run the tests with:
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest
-```
-
-## Configuration
-
-| File | Purpose | Used today |
-|---|---|---|
-| `private/companies.yaml` | Companies to follow (template: `companies.example.yaml`) | Yes |
-| `private/criteria.yaml` | Your search criteria (template: `criteria.example.yaml`) | Yes |
-| `.env` | API key and notification settings (template: `.env.example`) | API key and Discord webhook |
-
-## Design notes
-
-- [Job source options](docs/job-sources.md): why ingestion uses Greenhouse and Ashby, and what to add later.
-- [Running daily on Fly.io](docs/deployment.md): setting it up, checking on it and changing it.
-
-## Roadmap
-
-- [x] Ingest from Greenhouse and Ashby, with storage and change detection
-- [x] Evaluate jobs with Claude
-- [x] Notify of matches on Discord
-- [ ] Run daily on a schedule
-
-## Private data
-
-This repository is public, so personal information stays out of git:
-
-| What | Where |
+| Decision | Why |
 |---|---|
-| API keys, webhooks, contact details | `.env` |
-| Your companies and search criteria | `private/` |
-| Resume and other personal files | `private/` |
-| Ingested jobs and results | `data/` |
+| SQLite on one volume | One user and one run a day do not need a database server |
+| A scheduled machine that exits | Compute is paid for only while it runs, so hosting should cost about $1 a month |
+| Public job board APIs, not scraping | They return structured data with full descriptions in one request per board |
+| A status message after every run | It doubles as a heartbeat: no message means something is wrong |
+
+More detail: [choosing job sources](docs/job-sources.md) and [running on Fly.io](docs/deployment.md).
+
+## Project layout
+
+```text
+src/role_radar/
+  ingest.py, evaluate.py, notify.py   the three stages
+  sources/, judges/, channels/        adapters for job boards, Claude and Discord
+  models/                             types shared between modules
+  storage.py                          all SQL
+  failures.py                         error types and the guard that acts on them
+  app.py, cli.py                      wiring and the command line
+```
+
+## Run it yourself
+
+Requires Python 3.12 or newer. Commands are for macOS and Linux.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+mkdir -p private
+cp companies.example.yaml private/companies.yaml
+cp criteria.example.yaml private/criteria.yaml
+cp .env.example .env
+```
+
+Then fill in the three files. `.env` and `private/` are ignored by git, as is `data/`, where the database goes.
+
+| File | What to set |
+|---|---|
+| `private/companies.yaml` | The Greenhouse and Ashby boards to follow |
+| `private/criteria.yaml` | Titles, requirements, dealbreakers, location, salary and maximum posting age |
+| `.env` | An `ANTHROPIC_API_KEY` (or sign in with `ant auth login`) and a [Discord webhook](https://support.discord.com/hc/en-us/articles/228383668) URL |
+
+Try the stages one at a time. Claude is billed per use, so start with a small limit:
+
+```bash
+role-radar ingest
+role-radar evaluate --limit 20
+role-radar notify
+```
+
+Or do everything, as the daily run does:
+
+```bash
+role-radar run
+```
+
+Good to know:
+
+- Without a limit, the first run judges every recent job that passes the title filter and announces every match.
+- Editing your criteria does not rejudge jobs that already have a verdict.
+- A command exits with status 1 if anything failed, and 2 if a setting is missing or invalid.
+- A posting can still try to talk up its own score, so read a match before relying on it.
+- Anyone with the webhook URL can post to your channel, so keep it private.
+
+Run the checks with `ruff check .`, `ruff format --check .`, `pyright` and `pytest`.
+
+## What's next
+
+- More job sources, starting with a check of which systems the companies I am missing use
+- Removing duplicates once two sources can return the same job
+- Pruning old raw postings as the database grows
