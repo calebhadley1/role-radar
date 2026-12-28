@@ -15,6 +15,7 @@ dependencies = [
     "pydantic>=2.7",
     "python-dotenv>=1",
     "ruamel.yaml>=0.18",
+    "typer>=0.30",
 ]
 
 [project.optional-dependencies]
