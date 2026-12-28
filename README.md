@@ -4,7 +4,7 @@
 
 An unattended pipeline that reads hundreds of company job boards every day, uses Claude to judge each relevant posting against my criteria, and sends the matches to Discord. I built it for my own job search, and it is deployed on Fly.io.
 
-**Stack:** Python 3.12+ · Claude API (structured outputs) · SQLite · Pydantic · httpx · Docker · Fly.io · GitHub Actions · pytest, Ruff and Pyright
+**Stack:** Python 3.12+ · Claude API (structured outputs) · SQLite · Pydantic · Typer · httpx · Docker · Fly.io · GitHub Actions · pytest, Ruff and Pyright
 
 **First production run:** 302 job boards → 26,705 open jobs → 172 sent to Claude → 18 matches delivered, in under 12 minutes with no failures.
 

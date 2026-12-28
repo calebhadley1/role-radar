@@ -422,9 +422,8 @@ def test_account_and_server_errors_stop_the_run(db, status, message):
 
 @pytest.mark.parametrize("limit", ["0", "-1"])
 def test_limit_below_one_is_rejected(limit, capsys):
-    with pytest.raises(SystemExit):
-        cli.main(["evaluate", "--limit", limit])
-    assert "must be 1 or more" in capsys.readouterr().err
+    assert cli.main(["evaluate", "--limit", limit]) == 2
+    assert "greater than or equal to 1" in capsys.readouterr().err
 
 
 def test_limited_run_judges_the_newest_job(db, connection):

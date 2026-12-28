@@ -1,12 +1,13 @@
 """Command line entry point: reads arguments and settings, and reports failure as exit status."""
 
-import argparse
 import io
 import logging
 import os
 import sys
 from pathlib import Path
+from typing import Annotated
 
+import typer
 from dotenv import dotenv_values
 from pydantic import BaseModel
 
@@ -20,11 +21,16 @@ class UsageError(Exception):
     """The command cannot start until the user fixes something."""
 
 
-def _positive(text: str) -> int:
-    number = int(text)
-    if number < 1:
-        raise argparse.ArgumentTypeError("must be 1 or more")
-    return number
+# Plain output and tracebacks: this runs unattended, and its output is read in logs.
+commands = typer.Typer(add_completion=False, rich_markup_mode=None, pretty_exceptions_enable=False)
+
+CompaniesFile = Annotated[Path, typer.Option("--companies")]
+CriteriaFile = Annotated[Path, typer.Option("--criteria")]
+Database = Annotated[Path, typer.Option("--db")]
+
+COMPANIES = Path("private/companies.yaml")
+CRITERIA = Path("private/criteria.yaml")
+DATABASE = Path("data/role_radar.db")
 
 
 def _load_env_file() -> None:
@@ -50,30 +56,51 @@ def _webhook_url() -> str:
     return url
 
 
-def _ingest(args: argparse.Namespace) -> int:
-    companies = _read(args.companies, Companies, "companies.example.yaml")
-    return app.ingest(args.db, companies).failed
+def _exit_on(failed: int) -> None:
+    if failed:
+        raise typer.Exit(1)
 
 
-def _evaluate(args: argparse.Namespace) -> int:
-    criteria = _read(args.criteria, Criteria, "criteria.example.yaml")
+@commands.command()
+def ingest(companies: CompaniesFile = COMPANIES, db: Database = DATABASE) -> None:
+    """Fetch jobs and store them."""
+    loaded = _read(companies, Companies, "companies.example.yaml")
+    _exit_on(app.ingest(db, loaded).failed)
+
+
+@commands.command()
+def evaluate(
+    criteria: CriteriaFile = CRITERIA,
+    db: Database = DATABASE,
+    limit: Annotated[int | None, typer.Option(min=1, help="Judge at most this many jobs.")] = None,
+) -> None:
+    """Judge stored jobs with Claude."""
+    loaded = _read(criteria, Criteria, "criteria.example.yaml")
     _load_env_file()
-    return app.evaluate(args.db, criteria, args.limit).failed
+    _exit_on(app.evaluate(db, loaded, limit).failed)
 
 
-def _notify(args: argparse.Namespace) -> int:
+@commands.command()
+def notify(criteria: CriteriaFile = CRITERIA, db: Database = DATABASE) -> None:
+    """Send new matches to Discord."""
     _load_env_file()
     webhook_url = _webhook_url()
-    criteria = _read(args.criteria, Criteria, "criteria.example.yaml")
-    return app.notify(args.db, criteria, webhook_url).failed
+    loaded = _read(criteria, Criteria, "criteria.example.yaml")
+    _exit_on(app.notify(db, loaded, webhook_url).failed)
 
 
-def _run(args: argparse.Namespace) -> int:
+@commands.command()
+def run(
+    companies: CompaniesFile = COMPANIES,
+    criteria: CriteriaFile = CRITERIA,
+    db: Database = DATABASE,
+) -> None:
+    """Ingest, evaluate and notify, then post a status."""
     _load_env_file()
     webhook_url = _webhook_url()
     try:
-        companies = _read(args.companies, Companies, "companies.example.yaml")
-        criteria = _read(args.criteria, Criteria, "criteria.example.yaml")
+        loaded_companies = _read(companies, Companies, "companies.example.yaml")
+        loaded_criteria = _read(criteria, Criteria, "criteria.example.yaml")
     except UsageError:
         # Without the reason, which can quote the private files.
         app.post_status(
@@ -82,7 +109,7 @@ def _run(args: argparse.Namespace) -> int:
             "The log says why.",
         )
         raise
-    return app.run(args.db, companies, criteria, webhook_url)
+    _exit_on(app.run(db, loaded_companies, loaded_criteria, webhook_url))
 
 
 def _log_to_console() -> None:
@@ -96,37 +123,16 @@ def _log_to_console() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="role-radar")
-    commands = parser.add_subparsers(dest="command", required=True)
-
-    ingest_parser = commands.add_parser("ingest", help="fetch jobs and store them")
-    ingest_parser.set_defaults(handler=_ingest)
-
-    evaluate_parser = commands.add_parser("evaluate", help="judge stored jobs with Claude")
-    evaluate_parser.add_argument("--limit", type=_positive, help="judge at most this many jobs")
-    evaluate_parser.set_defaults(handler=_evaluate)
-
-    notify_parser = commands.add_parser("notify", help="send new matches to Discord")
-    notify_parser.set_defaults(handler=_notify)
-
-    run_parser = commands.add_parser("run", help="ingest, evaluate and notify, then post a status")
-    run_parser.set_defaults(handler=_run)
-
-    for command in (ingest_parser, run_parser):
-        command.add_argument("--companies", type=Path, default=Path("private/companies.yaml"))
-    for command in (evaluate_parser, notify_parser, run_parser):
-        command.add_argument("--criteria", type=Path, default=Path("private/criteria.yaml"))
-    for command in (ingest_parser, evaluate_parser, notify_parser, run_parser):
-        command.add_argument("--db", type=Path, default=Path("data/role_radar.db"))
-    args = parser.parse_args(argv)
-
     _log_to_console()
     try:
-        failed = args.handler(args)
+        commands(argv, prog_name="role-radar")
     except UsageError as error:
         print(error)
         return 2
-    return 1 if failed else 0
+    except SystemExit as stop:
+        # Typer always ends by exiting; return the status instead.
+        return stop.code if isinstance(stop.code, int) else 1
+    return 0
 
 
 if __name__ == "__main__":
